@@ -49,7 +49,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 </head>
 <body>
 <main>
-<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.6</small></h1>
+<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.7</small></h1>
 
 <p id="warn" class="note" hidden>Claude 앱 안에서는 보안 정책상 실시간 카메라·GPS 속도·나침반이 차단됩니다. 이 화면에서는 "동영상 촬영·선택"과 가상 데모만 동작합니다.</p>
 <div class="stage"><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
@@ -77,7 +77,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 <div class="set">
   <label>분석 시작 높이 (수평선 아래부터)<input id="sTop" type="range" min="0.35" max="0.8" step="0.01" value="0.58"></label>
   <label>차선 민감도<input id="sSens" type="range" min="1" max="10" step="1" value="6"></label>
-  <label id="camRow" hidden>카메라 선택 (초점이 안 맞으면 다른 렌즈로)<select id="selCam"></select></label>
+  <label id="camRow" hidden>카메라 선택<span id="camNote"></span><select id="selCam"></select></label>
   <label>카메라 노출 보정<span id="evNote"></span><input id="sEv" type="range" min="-2" max="2" step="0.1" value="0"></label>
   <label>화면 밝기<input id="sBri" type="range" min="0.5" max="1.5" step="0.05" value="0.9"></label>
   <label>대비<input id="sCon" type="range" min="0.6" max="2" step="0.05" value="1.2"></label>
@@ -282,9 +282,12 @@ async function finishCam(){
 }
 async function fillCams(){
   try{const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'),cur=camTrack?.getSettings().deviceId,sel=$('selCam');
-    sel.innerHTML='';devs.forEach((d,i)=>{const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||('카메라 '+(i+1));o.selected=d.deviceId===cur;sel.appendChild(o)});
-    $('camRow').hidden=devs.length<2;
-  }catch(e){}
+    let nb=0,nf=0;sel.innerHTML='';
+    devs.forEach((d,i)=>{const front=/front|전면|user/i.test(d.label),o=document.createElement('option');o.value=d.deviceId;
+      o.textContent=(front?'전면 '+(++nf):'후면 '+(++nb))+(d.label?' · '+d.label:'');if(d.deviceId===cur)o.selected=true;sel.appendChild(o)});
+    $('camRow').hidden=false;
+    $('camNote').textContent=devs.length?(nb<2?' (이 폰은 브라우저에 후면 카메라를 '+nb+'개만 알려줘서 렌즈를 바꿀 수 없어요)':''):' (카메라 목록을 받지 못했어요)';
+  }catch(e){$('camRow').hidden=false;$('camNote').textContent=' (카메라 목록을 받지 못했어요)'}
 }
 /* camera-side settings: continuous focus/exposure/white balance and exposure compensation */
 async function camTune(){
@@ -394,7 +397,7 @@ $('bNav').addEventListener('click',async()=>{
   msg('GPS 신호를 기다리는 중… (움직일 때 속도·방향이 표시됩니다)');
 });
 
-try{if(localStorage.getItem('lane.ver')!=='1.6'){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.6')}}catch(e){}
+try{if(!['1.6','1.7'].includes(localStorage.getItem('lane.ver'))){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.7')}}catch(e){}
 for(const id of['sTop','sSens','sEv','sBri','sCon']){const e=$(id);try{const v=localStorage.getItem('lane.'+id);if(v!==null)e.value=v}catch(er){}
   e.addEventListener('input',()=>{try{localStorage.setItem('lane.'+id,e.value)}catch(er){}})}
 try{if(window.self!==window.top)$('warn').hidden=false}catch(e){$('warn').hidden=false}
