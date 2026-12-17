@@ -49,7 +49,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 </head>
 <body>
 <main>
-<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.5</small></h1>
+<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.6</small></h1>
 
 <p id="warn" class="note" hidden>Claude 앱 안에서는 보안 정책상 실시간 카메라·GPS 속도·나침반이 차단됩니다. 이 화면에서는 "동영상 촬영·선택"과 가상 데모만 동작합니다.</p>
 <div class="stage"><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
@@ -78,7 +78,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
   <label>분석 시작 높이 (수평선 아래부터)<input id="sTop" type="range" min="0.35" max="0.8" step="0.01" value="0.58"></label>
   <label>차선 민감도<input id="sSens" type="range" min="1" max="10" step="1" value="6"></label>
   <label id="camRow" hidden>카메라 선택 (초점이 안 맞으면 다른 렌즈로)<select id="selCam"></select></label>
-  <label>카메라 노출 보정<span id="evNote"></span><input id="sEv" type="range" min="-3" max="3" step="0.1" value="-0.7"></label>
+  <label>카메라 노출 보정<span id="evNote"></span><input id="sEv" type="range" min="-2" max="2" step="0.1" value="0"></label>
   <label>화면 밝기<input id="sBri" type="range" min="0.5" max="1.5" step="0.05" value="0.9"></label>
   <label>대비<input id="sCon" type="range" min="0.6" max="2" step="0.05" value="1.2"></label>
   <label class="chk"><input id="cBeep" type="checkbox"> 이탈 경고음</label>
@@ -257,20 +257,26 @@ async function openCam(id){
   return navigator.mediaDevices.getUserMedia({video:v,audio:false});
 }
 const hasAF=t=>{try{return (t.getCapabilities?.().focusMode||[]).includes('continuous')}catch(e){return false}};
+function isBlack(){try{const c=document.createElement('canvas');c.width=16;c.height=9;const x=c.getContext('2d');x.drawImage(video,0,0,16,9);
+  const d=x.getImageData(0,0,16,9).data;let m=0;for(let i=0;i<d.length;i+=4)m+=d[i]+d[i+1]+d[i+2];return m/(d.length/4*3)<6}catch(e){return false}}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function attach(st){camTrack=st.getVideoTracks()[0];video.removeAttribute('src');video.srcObject=st;await video.play();
+  for(let i=0;i<20&&!video.videoWidth;i++)await wait(100)}
+/* opens the phone's default rear camera (as in v1.4); a lens picked in the menu is used only if it really shows a picture */
 async function startCam(id){
   stopCam();
-  let st=await openCam(id);
-  if(!id&&!hasAF(st.getVideoTracks()[0])){
-    /* many phones open the wide-angle lens first, which has no autofocus: look for a rear lens that has it */
-    const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&!/front|전면|user/i.test(d.label));
-    const cur=st.getVideoTracks()[0].getSettings().deviceId;
-    for(const d of devs){if(d.deviceId===cur)continue;
-      st.getTracks().forEach(t=>t.stop());
-      try{st=await openCam(d.deviceId);if(hasAF(st.getVideoTracks()[0]))break}catch(e){}}
-  }
-  camTrack=st.getVideoTracks()[0];
-  video.removeAttribute('src');video.srcObject=st;await video.play();
+  if(id){try{await attach(await openCam(id));await wait(1200);if(!isBlack())return finishCam();msg('그 렌즈는 화면이 나오지 않아 기본 카메라로 돌아갑니다.')}catch(e){msg('그 렌즈를 열 수 없어 기본 카메라로 돌아갑니다.')}stopCam()}
+  await attach(await openCam());
+  await finishCam();
+}
+async function finishCam(){
   await camTune();
+  await wait(1200);
+  if(isBlack()){ /* a camera setting blacked out the picture: undo it */
+    try{await camTrack.applyConstraints({advanced:[{exposureMode:'continuous',exposureCompensation:0}]})}catch(e){}
+    await wait(800);
+    if(isBlack()){stopCam();await attach(await openCam());msg('카메라 설정을 기본값으로 되돌렸어요.')}
+  }
   sizeFor(video.videoWidth||1280,video.videoHeight||720);src='video';paused=false;
   fillCams();
 }
@@ -287,9 +293,9 @@ async function camTune(){
   if((c.exposureMode||[]).includes('continuous'))adv.exposureMode='continuous';
   if((c.whiteBalanceMode||[]).includes('continuous'))adv.whiteBalanceMode='continuous';
   const ev=$('sEv');
-  if(c.exposureCompensation){const r=c.exposureCompensation,val=Math.max(r.min,Math.min(r.max,+ev.value));adv.exposureCompensation=val;ev.disabled=false;$('evNote').textContent=''}
+  if(c.exposureCompensation){const r=c.exposureCompensation,val=Math.max(r.min,Math.min(r.max,+ev.value));if(val!==0)adv.exposureCompensation=val;ev.disabled=false;$('evNote').textContent=''}
   else{ev.disabled=true;$('evNote').textContent=' (이 카메라는 지원 안 함: 아래 밝기를 쓰세요)'}
-  try{await camTrack.applyConstraints({advanced:[adv]})}catch(e){}
+  for(const k in adv){try{await camTrack.applyConstraints({advanced:[{[k]:adv[k]}]})}catch(e){}}
   let af=hasAF(camTrack);msg('실시간 카메라 분석 중'+(af?' · 자동 초점 켜짐':' · 이 렌즈는 자동 초점 없음: 카메라 선택을 바꿔 보세요'));
 }
 $('bCam').addEventListener('click',async()=>{
@@ -388,6 +394,7 @@ $('bNav').addEventListener('click',async()=>{
   msg('GPS 신호를 기다리는 중… (움직일 때 속도·방향이 표시됩니다)');
 });
 
+try{if(localStorage.getItem('lane.ver')!=='1.6'){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.6')}}catch(e){}
 for(const id of['sTop','sSens','sEv','sBri','sCon']){const e=$(id);try{const v=localStorage.getItem('lane.'+id);if(v!==null)e.value=v}catch(er){}
   e.addEventListener('input',()=>{try{localStorage.setItem('lane.'+id,e.value)}catch(er){}})}
 try{if(window.self!==window.top)$('warn').hidden=false}catch(e){$('warn').hidden=false}
