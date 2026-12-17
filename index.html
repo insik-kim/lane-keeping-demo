@@ -42,6 +42,9 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 .nav button{padding:8px 12px;font-size:15px}
 .nav strong{font-size:26px;font-weight:900;color:var(--ink)}
 .nav small{color:var(--dim);font-size:12px}
+#statbar{position:fixed;left:0;right:0;bottom:0;padding:6px 14px calc(6px + env(safe-area-inset-bottom));background:#0d0e10ee;border-top:1px solid #333;font-size:13px;color:var(--dim);text-align:center;z-index:5}
+#statbar b{color:var(--acc)}
+main{padding-bottom:56px}
 #msg{color:var(--acc);font-size:14px;min-height:1.5em;margin:8px 0}
 .note{border-left:4px solid var(--bad);padding:8px 12px;background:#2a1d1c;border-radius:6px;font-size:14px;color:#f3d4cf}
 .how{color:var(--dim);font-size:14px}
@@ -52,7 +55,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 </head>
 <body>
 <main>
-<h1 style="margin:2px 0 6px">차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v2.1</small></h1>
+<h1 style="margin:2px 0 6px">차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v2.2</small></h1>
 
 <p id="warn" class="note" hidden>Claude 앱 안에서는 보안 정책상 실시간 카메라·GPS 속도·나침반이 차단됩니다. 이 화면에서는 "동영상 촬영·선택"과 가상 데모만 동작합니다.</p>
 <div class="stage"><canvas id="gl" aria-hidden="true"></canvas><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
@@ -103,6 +106,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
   <li>차선이 잘 안 잡히면 분석 시작 높이를 수평선 바로 아래로 맞추고, 민감도를 조절하세요.</li>
 </ol>
 </main>
+<div id="statbar"><span id="stat">fps · CPU · GPU</span> <small>(추정치)</small></div>
 
 <script>
 {
@@ -301,6 +305,16 @@ let newVF=true,lastDraw=0,lastLane=0,aeTone=false;
 const hasVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
 function onVF(){newVF=true;video.requestVideoFrameCallback(onVF)}
 if(hasVFC)video.requestVideoFrameCallback(onVF);
+/* status bar: browsers cannot read real CPU/GPU %, so these are estimates:
+   CPU = share of time spent in this page's per-frame work, GPU = share spent waiting for the person/animal detector (WebGL) */
+const perf={frames:0,cpu:0,gpu:0,inf:0,t:performance.now()};
+setInterval(()=>{const n=performance.now(),dt=n-perf.t;
+  const fps=perf.frames*1000/dt,cpu=Math.min(100,perf.cpu/dt*100),gpu=Math.min(100,perf.gpu/dt*100);
+  let be='';try{be=window.tf?tf.getBackend():''}catch(e){}
+  const mem=performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576)+'MB':'';
+  $('stat').innerHTML='<b>'+Math.round(fps)+'</b> fps · CPU 약 <b>'+Math.round(cpu)+'%</b> · GPU 약 <b>'+(model?Math.round(gpu)+'%':'–')+'</b>'+(model?' ('+Math.round(perf.inf)+'ms'+(be?', '+be:'')+')':'')+(mem?' · 메모리 '+mem:'');
+  perf.frames=0;perf.cpu=0;perf.gpu=0;perf.t=n;
+},1000);
 function frame(now){
   requestAnimationFrame(frame);
   if(paused)return;
@@ -309,7 +323,7 @@ function frame(now){
   else if(src==='video'){if(video.readyState<2)return;if(hasVFC?!newVF:now-lastDraw<33)return;newVF=false;source=video}
   else if(src==='img'){if(now-lastDraw<66)return;source=img}
   if(!source)return;
-  lastDraw=now;
+  lastDraw=now;const c0=performance.now();
   const auto=$('cAuto').checked&&src!=='demo',lane=now-lastLane>=60;
   if(G){
     G.upload(source);
@@ -318,6 +332,7 @@ function frame(now){
   }else if(lane){wx.filter=imgFilter();wx.drawImage(source,0,0,W,H);wx.filter='none';PIX=wx.getImageData(0,0,W,H).data}
   if(lane){lastLane=now;autoExposure(PIX,now);detect(PIX)}
   render(source);runDet(source,now);drawObjs(now);guide();
+  perf.frames++;perf.cpu+=performance.now()-c0;
   if(objs.length){const n=[...new Set(objs.map(o=>o.n))].join(', ');$('sub').textContent='주의: '+n+' 감지됨';$('sub').style.color='#ff4d3d'}else $('sub').style.color='';
 }
 
@@ -472,7 +487,7 @@ async function runDet(source,now){
   if(!$('cObj').checked){objs=[];tracks=[];return}
   if(!model){loadModel();return}
   if(busy||now-lastDet<250)return;busy=true;lastDet=now;
-  try{const [w,h]=srcSize(source);const r=await model.detect(source,10,0.4);
+  try{const [w,h]=srcSize(source);const g0=performance.now();const r=await model.detect(source,10,0.4);const gd=performance.now()-g0;perf.gpu+=gd;perf.inf=perf.inf?perf.inf*0.8+gd*0.2:gd;
     track(r.filter(o=>KO[o.class]&&o.score>=MIN_SCORE).map(o=>({x:(o.bbox[0]+o.bbox[2]/2)/w,y:(o.bbox[1]+o.bbox[3]/2)/h,rx:o.bbox[2]/w/2,ry:o.bbox[3]/h/2,c:o.class==='person'?'person':'animal',s:o.score})));
   }catch(e){}
   busy=false;
@@ -513,7 +528,7 @@ $('bNav').addEventListener('click',async()=>{
   msg('GPS 신호를 기다리는 중… (움직일 때 속도·방향이 표시됩니다)');
 });
 
-try{if(!['1.6','1.7','1.8','1.9','2.0','2.1'].includes(localStorage.getItem('lane.ver'))){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.7')}}catch(e){}
+try{if(!['1.6','1.7','1.8','1.9','2.0','2.1','2.2'].includes(localStorage.getItem('lane.ver'))){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.7')}}catch(e){}
 for(const id of['sTop','sSens','sEv','sBri','sCon']){const e=$(id);try{const v=localStorage.getItem('lane.'+id);if(v!==null)e.value=v}catch(er){}
   e.addEventListener('input',()=>{try{localStorage.setItem('lane.'+id,e.value)}catch(er){}})}
 try{const v=localStorage.getItem('lane.cAuto');if(v!==null)$('cAuto').checked=v==='1'}catch(e){}
