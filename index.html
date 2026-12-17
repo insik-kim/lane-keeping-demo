@@ -55,7 +55,7 @@ main{padding-bottom:56px}
 </head>
 <body>
 <main>
-<h1 style="margin:2px 0 6px">차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v2.2</small></h1>
+<h1 style="margin:2px 0 6px">차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v2.4</small></h1>
 
 <p id="warn" class="note" hidden>Claude 앱 안에서는 보안 정책상 실시간 카메라·GPS 속도·나침반이 차단됩니다. 이 화면에서는 "동영상 촬영·선택"과 가상 데모만 동작합니다.</p>
 <div class="stage"><canvas id="gl" aria-hidden="true"></canvas><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
@@ -183,7 +183,7 @@ function drawDemo(t){
 /* ---------- detection ---------- */
 const DEG=Math.PI/180;
 function table(a,b){const c=[],s=[],th=[];for(let d=a;d<=b;d+=1.5){th.push(d*DEG);c.push(Math.cos(d*DEG));s.push(Math.sin(d*DEG))}return{c,s,th}}
-const TL=table(18,82),TR=table(98,162);
+const TL=table(18,100),TR=table(80,162); /* lines may lean the "wrong" way on sharp curves */
 function hough(px,py,n,T,minV){
   const D=Math.ceil(Math.hypot(W,H)),span=2*D+1,K=T.th.length,acc=new Uint16Array(K*span);
   let best=0;
@@ -238,7 +238,41 @@ function detect(d){
   if(l&&r){const yv=(l.r*Math.cos(r.t)-r.r*Math.cos(l.t))/Math.sin(l.t-r.t),xv=xAt(l,yv),wb=xAt(r,H)-xAt(l,H);
     if(!(yv<top+(H-top)*0.2&&yv>-H*1.5&&xv>-W*0.3&&xv<W*1.3&&wb>W*0.3&&wb<W*1.8)){l=r=null}}
   L=smooth(L,l);R=smooth(R,r);
+  /* 5) curves: starting from the straight line, gather nearby paint points from both halves and fit x = c + b*u + a*u^2
+        (u = 0 at the bottom, 1 at the analysis line); refit once in a tighter band; smooth over time */
+  const ax=new Float32Array(nl+nr),ay=new Float32Array(nl+nr);ax.set(PX.subarray(0,nl));ax.set(QX.subarray(0,nr),nl);ay.set(PY.subarray(0,nl));ay.set(QY.subarray(0,nr),nl);
+  for(const [ln,ot,sd] of[[L,R,-1],[R,L,1]])if(ln&&!ln.miss)fitCurve(ln,ax,ay,top,ot,sd);else if(ln&&ln.miss>4)ln.cv=null;
+  /* both sides of a lane bend together: share the bend, and drop it when they disagree in direction */
+  if(L?.cv&&R?.cv){const a1=L.cv[2],a2=R.cv[2];if(a1*a2<0&&Math.abs(a1-a2)>W*0.08){L.cv[2]=R.cv[2]=0}else{const m=(a1+a2)/2;L.cv[2]=R.cv[2]=m}}
 }
+function fitCurve(ln,X,Y,top,ot,sd){
+  const span=H-top,cur=(l,y)=>l.cv?evalC(l.cv,(H-y)/span):xAt(l,y),guess=y=>cur(ln,y);
+  /* a point belongs to this side only if it lies on this side of the middle between the two lines (they converge far ahead) */
+  const side=ot?(x,y)=>(x-(cur(ln,y)+cur(ot,y))/2)*sd>0:()=>true;
+  let cv=null;
+  for(const band of[[8,30],[5,14],[3,7]]){
+    let S=[0,0,0,0,0],T=[0,0,0],n=0;const bins=new Uint8Array(6);
+    const g=y=>cv?evalC(cv,(H-y)/span):guess(y);
+    for(let i=0;i<X.length;i++){const u=(H-Y[i])/span;if(u<0||u>1)continue;
+      if(Math.abs(X[i]-g(Y[i]))>band[0]+band[1]*u||!side(X[i],Y[i]))continue;
+      const w=1;let p=1;for(let k=0;k<5;k++){S[k]+=w*p;p*=u}T[0]+=w*X[i];T[1]+=w*X[i]*u;T[2]+=w*X[i]*u*u;n++;bins[Math.min(5,u*6|0)]=1}
+    /* anchor at the bottom so the curve starts where the tracked line is */
+    const xb=xAt(ln,H),wa=Math.max(3,n*0.15);S[0]+=wa;T[0]+=wa*xb;
+    let k=0;for(const b of bins)k+=b;
+    if(n<12||k<4)return;
+    const M=[[S[0],S[1],S[2]],[S[1],S[2],S[3]],[S[2],S[3],S[4]]],sol=solve3(M,T);if(!sol)return;
+    cv=sol; /* [c,b,a] */
+  }
+  if(!cv)return;
+  /* reject wild bends: the far end may not move more than ~35% of the width away from the straight line */
+  if(Math.abs(evalC(cv,1)-xAt(ln,top))>W*0.35)return;
+  ln.cv=ln.cv?ln.cv.map((v,i)=>v*0.7+cv[i]*0.3):cv;
+}
+const evalC=(c,u)=>c[0]+c[1]*u+c[2]*u*u;
+function solve3(A,b){const m=A.map((r,i)=>[...r,b[i]]);
+  for(let i=0;i<3;i++){let p=i;for(let j=i+1;j<3;j++)if(Math.abs(m[j][i])>Math.abs(m[p][i]))p=j;[m[i],m[p]]=[m[p],m[i]];
+    if(Math.abs(m[i][i])<1e-9)return null;for(let j=0;j<3;j++)if(j!==i){const f=m[j][i]/m[i][i];for(let k=i;k<4;k++)m[j][k]-=f*m[i][k]}}
+  return [m[0][3]/m[0][0],m[1][3]/m[1][1],m[2][3]/m[2][2]]}
 /* 2) a lane is a long line: its supporting points must be spread along the road area
       (at least 4 of 8 height bands), not one short streak */
 function along(ln,X,Y,n,top){
@@ -254,7 +288,7 @@ const shown=ln=>ln&&ln.hits>=SHOW&&ln.miss<=8?ln:null;
 function smooth(p,n){
   if(n){
     if(!p||p.miss>8||Math.abs(xAt(p,H)-xAt(n,H))>W*0.12||Math.abs(p.t-n.t)>0.2)return{r:n.r,t:n.t,miss:0,hits:1};
-    const a=0.35;return{r:p.r*(1-a)+n.r*a,t:p.t*(1-a)+n.t*a,miss:0,hits:Math.min(p.hits+1,30)}}
+    const a=0.35;return{r:p.r*(1-a)+n.r*a,t:p.t*(1-a)+n.t*a,miss:0,hits:Math.min(p.hits+1,30),cv:p.cv}}
   if(p){p.miss++;return p.miss>15?null:p}return null;
 }
 
@@ -290,11 +324,19 @@ function render(source){
   vx.strokeStyle='#ffffff40';vx.setLineDash([4,4]);vx.lineWidth=1/s*2;
   vx.beginPath();vx.moveTo(0,top);vx.lineTo(W,top);vx.stroke();vx.setLineDash([]);
   if($('cDbg').checked){vx.fillStyle='#00e5ff';for(let i=0;i<dbg.length;i+=2)vx.fillRect(dbg[i],dbg[i+1],1,1)}
-  const yt=top+(H-top)*0.1;let A=shown(L),B=shown(R);
+  const yt=top+(H-top)*0.04;let A=shown(L),B=shown(R);
   if(!(A&&B)&&!laneW)A=B=null; /* a lone line is trusted only after a full lane (both sides) was seen */
-  if(A&&B){vx.fillStyle='rgba(61,220,132,.28)';vx.beginPath();vx.moveTo(xAt(A,H),H);vx.lineTo(xAt(A,yt),yt);vx.lineTo(xAt(B,yt),yt);vx.lineTo(xAt(B,H),H);vx.fill()}
-  for(const ln of[A,B])if(ln){vx.strokeStyle=ln.miss?'#ffcc1a80':'#ffcc1a';vx.lineWidth=4;vx.beginPath();vx.moveTo(xAt(ln,H),H);vx.lineTo(xAt(ln,yt),yt);vx.stroke()}
-  if(A&&B){vx.strokeStyle='#fff';vx.lineWidth=2;vx.setLineDash([6,5]);vx.beginPath();vx.moveTo((xAt(A,H)+xAt(B,H))/2,H);vx.lineTo((xAt(A,yt)+xAt(B,yt))/2,yt);vx.stroke();vx.setLineDash([])}
+  /* lines are drawn straight onto the camera picture: confirmed lines bold with a dark edge so they stand out on bright roads,
+     lines still being confirmed thin and dashed so the driver sees what is being tracked */
+  const span=H-top,xc=(ln,y)=>ln.cv?evalC(ln.cv,(H-y)/span):xAt(ln,y),ys=[];for(let k=0;k<=16;k++)ys.push(H-(H-yt)*k/16);
+  const path=ln=>{vx.beginPath();ys.forEach((y,k)=>k?vx.lineTo(xc(ln,y),y):vx.moveTo(xc(ln,y),y))};
+  const seg=(ln,w,c,dash)=>{vx.setLineDash(dash||[]);vx.strokeStyle='rgba(0,0,0,.55)';vx.lineWidth=w+2.5;path(ln);vx.stroke();
+    vx.strokeStyle=c;vx.lineWidth=w;path(ln);vx.stroke();vx.setLineDash([])};
+  vx.lineCap='round';
+  if(A&&B){vx.fillStyle='rgba(61,220,132,.30)';vx.beginPath();ys.forEach((y,k)=>k?vx.lineTo(xc(A,y),y):vx.moveTo(xc(A,y),y));[...ys].reverse().forEach(y=>vx.lineTo(xc(B,y),y));vx.fill()}
+  for(const [ln,ok] of[[L,A],[R,B]]){if(ok)seg(ok,ok.miss?3.5:5,ok.miss?'#ffd84d':'#ffcc1a');else if(ln&&ln.miss<=8)seg(ln,2,'rgba(255,204,26,.75)',[5,4])}
+  if(A&&B){vx.strokeStyle='#fff';vx.lineWidth=2;vx.setLineDash([6,5]);vx.beginPath();ys.forEach((y,k)=>{const x=(xc(A,y)+xc(B,y))/2;k?vx.lineTo(x,y):vx.moveTo(x,y)});vx.stroke();vx.setLineDash([])}
+  if(!A&&!B&&src){vx.font='700 12px "Noto Sans KR",sans-serif';vx.textAlign='center';vx.fillStyle='rgba(0,0,0,.5)';vx.fillRect(W/2-46,top+6,92,18);vx.fillStyle='#ffcc1a';vx.fillText('차선 찾는 중',W/2,top+19)}
   vx.fillStyle='#ff4d3d';vx.beginPath();vx.moveTo(W/2,H-14);vx.lineTo(W/2-7,H);vx.lineTo(W/2+7,H);vx.fill();
   vx.restore();
 }
@@ -397,7 +439,7 @@ async function camTune(){
   let af=hasAF(camTrack);msg('실시간 카메라 분석 중'+(af?' · 자동 초점 켜짐':' · 이 렌즈는 자동 초점 없음: 카메라 선택을 바꿔 보세요'));
 }
 $('bCam').addEventListener('click',async()=>{
-  audioOn();
+  audioOn();startNav(); /* speed and direction start with the camera, in the same tap */
   try{await startCam()}
   catch(e){msg('실시간 카메라를 열 수 없어요 ('+(e.name==='NotAllowedError'?'권한 거부':e.name)+'). "동영상 촬영·선택"으로 주행 영상을 찍으면 바로 분석합니다.')}
 });
@@ -520,15 +562,17 @@ function onOri(e){
   if(d==null)return;
   if(d!=null){d+=(screen.orientation?.angle||0);showHead(d)}
 }
-$('bNav').addEventListener('click',async()=>{
-  let ok=0;
+let navOn=false;
+async function startNav(){
+  if(navOn)return;navOn=true;let ok=0;
   try{if(navigator.geolocation){navigator.geolocation.watchPosition(p=>{ok=1;onPos(p)},er=>{$('spd').textContent='×';$('hdg').textContent='×';msg('GPS가 차단됨 ('+(er.code===1?'권한 거부':er.code===2?'위치 신호 없음':'시간 초과')+'). Claude 앱 밖 크롬에서 열어야 동작합니다.')},{enableHighAccuracy:true,maximumAge:0,timeout:15000})}}catch(e){}
   try{if(window.DeviceOrientationEvent?.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
   addEventListener('deviceorientationabsolute',onOri);addEventListener('deviceorientation',onOri);
   msg('GPS 신호를 기다리는 중… (움직일 때 속도·방향이 표시됩니다)');
-});
+}
+$('bNav').addEventListener('click',()=>{navOn=false;startNav()});
 
-try{if(!['1.6','1.7','1.8','1.9','2.0','2.1','2.2'].includes(localStorage.getItem('lane.ver'))){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.7')}}catch(e){}
+try{if(!['1.6','1.7','1.8','1.9','2.0','2.1','2.2','2.3','2.4'].includes(localStorage.getItem('lane.ver'))){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.7')}}catch(e){}
 for(const id of['sTop','sSens','sEv','sBri','sCon']){const e=$(id);try{const v=localStorage.getItem('lane.'+id);if(v!==null)e.value=v}catch(er){}
   e.addEventListener('input',()=>{try{localStorage.setItem('lane.'+id,e.value)}catch(er){}})}
 try{const v=localStorage.getItem('lane.cAuto');if(v!==null)$('cAuto').checked=v==='1'}catch(e){}
