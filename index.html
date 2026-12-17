@@ -49,7 +49,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 </head>
 <body>
 <main>
-<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.7</small></h1>
+<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.8</small></h1>
 
 <p id="warn" class="note" hidden>Claude 앱 안에서는 보안 정책상 실시간 카메라·GPS 속도·나침반이 차단됩니다. 이 화면에서는 "동영상 촬영·선택"과 가상 데모만 동작합니다.</p>
 <div class="stage"><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
@@ -78,6 +78,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
   <label>분석 시작 높이 (수평선 아래부터)<input id="sTop" type="range" min="0.35" max="0.8" step="0.01" value="0.58"></label>
   <label>차선 민감도<input id="sSens" type="range" min="1" max="10" step="1" value="6"></label>
   <label id="camRow" hidden>카메라 선택<span id="camNote"></span><select id="selCam"></select></label>
+  <label class="chk"><input id="cAuto" type="checkbox" checked> 자동 노출 보정 (밝은 화면이 하얗게 날아가지 않게)</label>
   <label>카메라 노출 보정<span id="evNote"></span><input id="sEv" type="range" min="-2" max="2" step="0.1" value="0"></label>
   <label>화면 밝기<input id="sBri" type="range" min="0.5" max="1.5" step="0.05" value="0.9"></label>
   <label>대비<input id="sCon" type="range" min="0.6" max="2" step="0.05" value="1.2"></label>
@@ -93,7 +94,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
   <li><b>실시간 카메라</b>가 막혀 있으면 <b>동영상 촬영·선택</b>으로 주행 영상을 찍거나 고르면 바로 분석합니다.</li>
   <li><b>속도·방향 켜기</b>는 GPS로 속도(km/h)와 진행 방향을 보여 줍니다. 위치 권한을 허용해야 하며, 방향은 움직일 때 정확해집니다.</li>
   <li>사람이나 동물이 보이면 깜빡이는 빨간 원으로 표시합니다. 처음 한 번 감지 모델(몇 MB)을 내려받습니다.</li>
-  <li>화면이 하얗게 날아가면 노출 보정을 낮추고 대비를 올리세요. 설정은 저장됩니다.</li>
+  <li><b>자동 노출 보정</b>이 켜져 있으면 밝은 부분(하늘, TV 화면 등)이 하얗게 날아가지 않도록 카메라 노출을 스스로 낮추고, 어두워진 부분은 화면 보정으로 밝혀 줍니다. 끄면 노출·밝기·대비를 직접 조절할 수 있습니다. 설정은 저장됩니다.</li>
   <li>실시간 카메라 화면을 탭하면 그 위치로 초점을 다시 맞춥니다 (지원하는 폰에서).</li>
   <li>차선이 잘 안 잡히면 분석 시작 높이를 수평선 바로 아래로 맞추고, 민감도를 조절하세요.</li>
 </ol>
@@ -156,7 +157,7 @@ function hough(px,py,n,T,minV){
 const xAt=(l,y)=>(l.r-y*Math.sin(l.t))/Math.cos(l.t);
 let PX=new Float32Array(1),PY=new Float32Array(1),QX=new Float32Array(1),QY=new Float32Array(1),dbg=[];
 
-function imgFilter(){const b=+$('sBri').value,c=+$('sCon').value;return b===1&&c===1?'none':'brightness('+b+') contrast('+c+')'}
+function imgFilter(){if(toneId)return 'url(#'+toneId+')';const b=+$('sBri').value,c=+$('sCon').value;return b===1&&c===1?'none':'brightness('+b+') contrast('+c+')'}
 function detect(){
   const d=wx.getImageData(0,0,W,H).data,v=new Float32Array(W*H);
   for(let i=0,p=0;i<W*H;i++,p+=4){const r=d[p],g=d[p+1],b=d[p+2];v[i]=Math.max(0.3*r+0.59*g+0.11*b,(r+g)/2-b*0.3)}
@@ -236,6 +237,7 @@ function frame(now){
   else if(src==='video'){if(video.readyState<2)return;source=video}
   else if(src==='img')source=img;
   if(!source)return;
+  autoExposure(source,now);
   wx.filter=imgFilter();wx.drawImage(source,0,0,W,H);wx.filter='none';
   detect();render(source);runDet(source,now);drawObjs(now);guide();
   if(objs.length){const n=[...new Set(objs.map(o=>o.n))].join(', ');$('sub').textContent='주의: '+n+' 감지됨';$('sub').style.color='#ff4d3d'}else $('sub').style.color='';
@@ -295,9 +297,9 @@ async function camTune(){
   if((c.focusMode||[]).includes('continuous'))adv.focusMode='continuous';
   if((c.exposureMode||[]).includes('continuous'))adv.exposureMode='continuous';
   if((c.whiteBalanceMode||[]).includes('continuous'))adv.whiteBalanceMode='continuous';
-  const ev=$('sEv');
-  if(c.exposureCompensation){const r=c.exposureCompensation,val=Math.max(r.min,Math.min(r.max,+ev.value));if(val!==0)adv.exposureCompensation=val;ev.disabled=false;$('evNote').textContent=''}
-  else{ev.disabled=true;$('evNote').textContent=' (이 카메라는 지원 안 함: 아래 밝기를 쓰세요)'}
+  const ev=$('sEv'),auto=$('cAuto').checked;aeReset();
+  if(c.exposureCompensation){const r=c.exposureCompensation,val=auto?0:Math.max(r.min,Math.min(r.max,+ev.value));if(val!==0||auto)adv.exposureCompensation=val;ev.disabled=auto;$('evNote').textContent=auto?' (자동)':''}
+  else{ev.disabled=true;$('evNote').textContent=auto?' (이 카메라는 노출 조절 미지원: 화면 보정만 자동)':' (이 카메라는 지원 안 함: 아래 밝기를 쓰세요)'}
   for(const k in adv){try{await camTrack.applyConstraints({advanced:[{[k]:adv[k]}]})}catch(e){}}
   let af=hasAF(camTrack);msg('실시간 카메라 분석 중'+(af?' · 자동 초점 켜짐':' · 이 렌즈는 자동 초점 없음: 카메라 선택을 바꿔 보세요'));
 }
@@ -320,6 +322,52 @@ $('fImg').addEventListener('change',e=>{
 $('bDemo').addEventListener('click',()=>{audioOn();stopCam();video.pause();sizeFor(640,360);src='demo';paused=false;msg('가상 도로 데모')});
 $('bPause').addEventListener('click',()=>{paused=!paused;$('bPause').textContent=paused?'계속':'일시정지';if(src==='video')paused?video.pause():video.play().catch(()=>{})});
 addEventListener('resize',()=>{const r=H/W;const cw=Math.min(view.clientWidth||640,900)*(devicePixelRatio||1);view.width=Math.round(cw);view.height=Math.round(cw*r)});
+
+/* ---------- auto exposure ----------
+   1) camera side: lower exposure compensation while bright areas clip (like a phone camera's highlight metering),
+      raise it again when the picture is dark and nothing clips
+   2) software side: a tone curve (black/white point + gamma) that lifts the darker parts back up */
+const meter=document.createElement('canvas');meter.width=64;meter.height=36;const mx=meter.getContext('2d',{willReadFrequently:true});
+const svgNS='http://www.w3.org/2000/svg',toneSvg=document.createElementNS(svgNS,'svg');
+toneSvg.setAttribute('width','0');toneSvg.setAttribute('height','0');toneSvg.setAttribute('aria-hidden','true');toneSvg.style.cssText='position:absolute;width:0;height:0;overflow:hidden';document.body.appendChild(toneSvg);
+let toneId=null,toneN=0,tLo=0,tHi=255,tG=1,lastAE=0,aeEv=null,aeBusy=false,aeCeil=null,aeCeilT=0;
+function aeReset(){aeEv=null;aeCeil=null}
+function setTone(){
+  const tv=[];for(let i=0;i<=16;i++){const x=i*255/16;const v=Math.max(0,Math.min(1,(x-tLo)/(tHi-tLo))),w=v**3;tv.push((v**tG*(1-w)+v*w).toFixed(3))}
+  const f=document.createElementNS(svgNS,'filter'),ct=document.createElementNS(svgNS,'feComponentTransfer');f.id='tone'+(++toneN);f.setAttribute('color-interpolation-filters','sRGB');
+  for(const c of 'RGB'){const fn=document.createElementNS(svgNS,'feFunc'+c);fn.setAttribute('type','table');fn.setAttribute('tableValues',tv.join(' '));ct.appendChild(fn)}
+  f.appendChild(ct);toneSvg.appendChild(f);while(toneSvg.children.length>2)toneSvg.firstChild.remove();toneId=f.id;
+}
+function autoExposure(source,now){
+  if(!$('cAuto').checked||src==='demo'){toneId=null;return}
+  if(now<lastAE+250)return;lastAE=now;
+  let d;try{mx.drawImage(source,0,0,64,36);d=mx.getImageData(0,0,64,36).data}catch(e){return}
+  const hist=new Uint32Array(256),N=d.length/4;let clip=0,sum=0;
+  for(let p=0;p<d.length;p+=4){const r=d[p],g=d[p+1],b=d[p+2],y=(0.3*r+0.59*g+0.11*b)|0;hist[y]++;sum+=y;if(Math.max(r,g,b)>=250)clip++}
+  clip/=N;const mean=sum/N;
+  const pct=q=>{let a=0,i=0;for(;i<255&&(a+=hist[i])<N*q;i++);return i};
+  /* camera exposure (live camera only, where the browser exposes it) */
+  const c=camTrack&&src==='video'&&video.srcObject?camTrack.getCapabilities?.()||{}:{},rg=c.exposureCompensation;
+  if(rg&&rg.max>rg.min&&!aeBusy){
+    if(aeEv==null)aeEv=camTrack.getSettings?.().exposureCompensation||0;
+    if(aeCeil!=null&&now-aeCeilT>6000)aeCeil=null;
+    const st=Math.max(rg.step||0,1/3),lo=Math.max(rg.min,-3),hi=Math.min(rg.max,1);let next=aeEv;
+    if(clip>0.02){next-=clip>0.1?st*2:st;aeCeil=aeEv;aeCeilT=now}
+    else if(clip<0.004&&mean<90&&(aeCeil==null||aeEv+st<aeCeil-1e-3))next+=st;
+    next=Math.max(lo,Math.min(hi,next));
+    if(Math.abs(next-aeEv)>1e-3){aeEv=next;aeBusy=true;lastAE=now+400; /* let the sensor settle */
+      camTrack.applyConstraints({advanced:[{exposureMode:'continuous',exposureCompensation:next}]}).catch(()=>{}).finally(()=>aeBusy=false);
+      $('sEv').value=next;$('evNote').textContent=' (자동 '+(next>0?'+':'')+next.toFixed(1)+')'}
+  }
+  /* software tone curve */
+  let lo=Math.min(50,pct(0.01)),hi=Math.max(lo+80,pct(0.995));hi=Math.min(255,hi);
+  const m=Math.max(0.05,Math.min(0.95,(pct(0.5)-lo)/(hi-lo))),g=Math.max(0.7,Math.min(1.4,Math.log(0.38)/Math.log(m)));
+  const a=toneId?0.25:1;tLo+=(lo-tLo)*a;tHi+=(hi-tHi)*a;tG+=(g-tG)*a;
+  setTone();
+}
+$('cAuto').addEventListener('change',()=>{const on=$('cAuto').checked;$('sBri').disabled=$('sCon').disabled=on;
+  if(!on){toneId=null;try{$('sEv').value=localStorage.getItem('lane.sEv')??0}catch(e){$('sEv').value=0}}
+  aeReset();camTune()});
 
 /* ---------- people & animals ---------- */
 const KO={person:'사람',bird:'새',cat:'고양이',dog:'개',horse:'말',sheep:'양',cow:'소',elephant:'코끼리',bear:'곰',zebra:'얼룩말',giraffe:'기린'};
@@ -400,6 +448,9 @@ $('bNav').addEventListener('click',async()=>{
 try{if(!['1.6','1.7'].includes(localStorage.getItem('lane.ver'))){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.7')}}catch(e){}
 for(const id of['sTop','sSens','sEv','sBri','sCon']){const e=$(id);try{const v=localStorage.getItem('lane.'+id);if(v!==null)e.value=v}catch(er){}
   e.addEventListener('input',()=>{try{localStorage.setItem('lane.'+id,e.value)}catch(er){}})}
+try{const v=localStorage.getItem('lane.cAuto');if(v!==null)$('cAuto').checked=v==='1'}catch(e){}
+$('cAuto').addEventListener('change',()=>{try{localStorage.setItem('lane.cAuto',$('cAuto').checked?'1':'0')}catch(e){}});
+$('sBri').disabled=$('sCon').disabled=$('sEv').disabled=$('cAuto').checked;
 try{if(window.self!==window.top)$('warn').hidden=false}catch(e){$('warn').hidden=false}
 sizeFor(640,360);
 vx.fillStyle='#22252a';vx.fillRect(0,0,view.width,view.height);
