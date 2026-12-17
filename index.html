@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>차선 유지 보조 데모</title>
+<meta name="claude:search" content="스마트폰에서 도로 영상이나 사진의 차선을 찾아 화면에 표시하고, 차로 중앙에서 얼마나 벗어났는지와 핸들 방향 안내를 보여주는 차선 인식 데모입니다. GPS 속도(km/h)와 동서남북 방향도 보여 주며, 동영상을 촬영하거나 고르면 바로 분석하고, 시작하면 가상 도로 데모가 돌아갑니다. 어두운 아스팔트 화면에 노란 차선 표시가 겹쳐지는 차선 이탈 경고, 차선 유지 보조(LKA) 시뮬레이터 형태입니다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#16181b;--panel:#22252a;--ink:#f2f2ee;--dim:#a7abb2;--acc:#ffcc1a;--ok:#3ddc84;--bad:#ff4d3d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+main{max-width:900px;margin:0 auto;padding:12px 14px 40px}
+h1{font-size:clamp(24px,6vw,36px);line-height:1.1;margin:6px 0 10px;font-weight:900}
+h1 span{color:var(--acc)}
+.stage{position:relative;border-radius:14px;overflow:hidden;background:#000}
+canvas#view{display:block;width:100%;height:auto}
+.hud{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;margin:12px 0}
+#guide{font-size:clamp(26px,7vw,40px);font-weight:900;line-height:1.1}
+#sub{color:var(--dim);font-size:14px}
+.bar{position:relative;height:22px;background:var(--panel);border-radius:11px;margin:4px 0 14px;overflow:hidden}
+.bar::before{content:"";position:absolute;left:35%;right:35%;top:0;bottom:0;background:#2e4a3a}
+.bar i{position:absolute;top:2px;bottom:2px;width:6px;margin-left:-3px;border-radius:3px;background:var(--acc);left:50%;transition:left .1s}
+.bar b{position:absolute;left:50%;top:0;bottom:0;width:2px;background:#fff6}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+button,label.btn{font:700 16px "Noto Sans KR",sans-serif;min-height:46px;padding:10px 16px;border-radius:12px;border:0;background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center}
+button.main,label.main{background:var(--acc);color:#16181b}
+button:focus-visible,label.btn:focus-within,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+.set{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 18px;margin:16px 0;padding:14px;background:var(--panel);border-radius:12px}
+.set label{display:grid;gap:4px;font-size:14px;color:var(--dim)}
+.set .chk{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:16px}
+input[type=range]{width:100%;height:32px;accent-color:var(--acc)}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
+.nav{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:center;margin:0 0 12px}
+.nav>div{background:var(--panel);border-radius:12px;padding:8px 12px;display:flex;align-items:baseline;gap:8px}
+.nav button{grid-column:1/-1}
+.nav strong{font-size:30px;font-weight:900;color:var(--ink)}
+.nav small{color:var(--dim);font-size:13px}
+#msg{color:var(--acc);font-size:14px;min-height:1.5em;margin:8px 0}
+.note{border-left:4px solid var(--bad);padding:8px 12px;background:#2a1d1c;border-radius:6px;font-size:14px;color:#f3d4cf}
+.how{color:var(--dim);font-size:14px}
+.how li{margin:4px 0}
+.flash{color:var(--bad)}
+@media (prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>차선 유지 <span>보조 데모</span></h1>
+
+<p id="warn" class="note" hidden>Claude 앱 안에서는 보안 정책상 실시간 카메라·GPS 속도·나침반이 차단됩니다. 이 화면에서는 "동영상 촬영·선택"과 가상 데모만 동작합니다.</p>
+<div class="stage"><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
+
+<div class="hud">
+  <div><div id="guide">준비</div><div id="sub">아래에서 영상 소스를 고르세요</div></div>
+  <div id="pct" style="font-size:28px;font-weight:900;color:var(--acc)">–</div>
+</div>
+<div class="nav">
+  <div><small>속도</small><strong id="spd">–</strong><small>km/h</small></div>
+  <div><small>방향</small><strong id="hdg">–</strong><small id="hdgDeg">&nbsp;</small></div>
+  <button id="bNav">속도·방향 켜기</button>
+</div>
+<div class="bar" aria-label="차로 내 위치"><b></b><i id="dot"></i></div>
+
+<div class="btns">
+  <button id="bCam" class="main">실시간 카메라</button>
+  <label class="btn main">동영상 촬영·선택<input id="fVid" type="file" accept="video/*" capture="environment"></label>
+  <label class="btn">사진<input id="fImg" type="file" accept="image/*"></label>
+  <button id="bDemo">가상 도로 데모</button>
+  <button id="bPause">일시정지</button>
+</div>
+<div id="msg" role="status"></div>
+
+<div class="set">
+  <label>분석 시작 높이 (수평선 아래부터)<input id="sTop" type="range" min="0.35" max="0.8" step="0.01" value="0.58"></label>
+  <label>차선 민감도<input id="sSens" type="range" min="1" max="10" step="1" value="6"></label>
+  <label class="chk"><input id="cBeep" type="checkbox"> 이탈 경고음</label>
+  <label class="chk"><input id="cDbg" type="checkbox"> 인식 점 표시</label>
+</div>
+
+<p class="note">테스트·학습용 데모입니다. 차량을 제어하지 않고 안내만 합니다. 운전 중에는 휴대폰을 만지지 말고, 반드시 거치대에 고정한 뒤 사용하거나 동승자가 조작하세요.</p>
+
+<ol class="how">
+  <li>휴대폰을 거치대에 가로로 고정하고 카메라가 도로 앞쪽을 보게 합니다.</li>
+  <li><b>실시간 카메라</b>가 막혀 있으면 <b>동영상 촬영·선택</b>으로 주행 영상을 찍거나 고르면 바로 분석합니다.</li>
+  <li><b>속도·방향 켜기</b>는 GPS로 속도(km/h)와 진행 방향을 보여 줍니다. 위치 권한을 허용해야 하며, 방향은 움직일 때 정확해집니다.</li>
+  <li>차선이 잘 안 잡히면 분석 시작 높이를 수평선 바로 아래로 맞추고, 민감도를 조절하세요.</li>
+</ol>
+</main>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const view=$('view'),vx=view.getContext('2d');
+const work=document.createElement('canvas'),wx=work.getContext('2d',{willReadFrequently:true});
+const demo=document.createElement('canvas');demo.width=640;demo.height=360;const dx=demo.getContext('2d');
+const video=document.createElement('video');video.playsInline=true;video.muted=true;video.loop=true;video.setAttribute('playsinline','');
+let W=320,H=180,src=null,img=null,paused=false,t0=performance.now(),actx=null,lastBeep=0,laneW=0;
+let L=null,R=null;
+const msg=t=>$('msg').textContent=t;
+
+function sizeFor(w,h){
+  W=320;H=Math.max(120,Math.min(600,Math.round(320*h/w)));
+  work.width=W;work.height=H;
+  const cw=Math.min(view.clientWidth||640,900)*(devicePixelRatio||1);
+  view.width=Math.round(cw);view.height=Math.round(cw*H/W);
+  L=R=null;laneW=0;
+}
+
+/* ---------- virtual road ---------- */
+function drawDemo(t){
+  const w=640,h=360,hy=h*0.5;
+  const g=dx.createLinearGradient(0,0,0,hy);g.addColorStop(0,'#3b5d8a');g.addColorStop(1,'#c9a37a');
+  dx.fillStyle=g;dx.fillRect(0,0,w,hy);
+  dx.fillStyle='#3f5a32';dx.fillRect(0,hy,w,h-hy);
+  const drift=Math.sin(t*0.3)*0.3,curve=Math.sin(t*0.17)*0.9;
+  for(let y=Math.ceil(hy)+1;y<h;y++){
+    const z=(y-hy)/(h-hy),lw=z*w*0.62;
+    const c=w/2+curve*(1-z)**2*w*0.35-drift*lw;
+    dx.fillStyle='#4a4c50';dx.fillRect(c-lw*1.6,y,lw*3.2,1);
+    const s=Math.max(1,z*9);
+    dx.fillStyle='#f4d03f';dx.fillRect(c-lw/2-s/2,y,s,1);
+    if(((1/z)*3+t*6)%2<1){dx.fillStyle='#f5f5f5';dx.fillRect(c+lw/2-s/2,y,s,1)}
+    dx.fillStyle='#eee';dx.fillRect(c+lw*1.5-s/2,y,s,1);
+  }
+}
+
+/* ---------- detection ---------- */
+const DEG=Math.PI/180;
+function table(a,b){const c=[],s=[],th=[];for(let d=a;d<=b;d+=1.5){th.push(d*DEG);c.push(Math.cos(d*DEG));s.push(Math.sin(d*DEG))}return{c,s,th}}
+const TL=table(18,82),TR=table(98,162);
+function hough(px,py,n,T,minV){
+  const D=Math.ceil(Math.hypot(W,H)),span=2*D+1,K=T.th.length,acc=new Uint16Array(K*span);
+  let best=0;
+  for(let i=0;i<n;i++){const x=px[i],y=py[i];
+    for(let k=0;k<K;k++){const v=++acc[k*span+Math.round(x*T.c[k]+y*T.s[k])+D];if(v>best)best=v}}
+  if(best<minV)return null;
+  /* among strong peaks, prefer the line nearest the image centre (the own lane, not the next one) */
+  const lim=Math.max(minV,best*0.35);let pick=null,pd=1e9;
+  for(let k=0;k<K;k++)for(let r=1;r<span-1;r++){const j=k*span+r,v=acc[j];
+    if(v<lim||v<acc[j-1]||v<acc[j+1]||(k>0&&v<acc[j-span])||(k<K-1&&v<acc[j+span]))continue;
+    const l={r:r-D,t:T.th[k],v},xb=xAt(l,H),dd=Math.abs(xb-W/2);if(dd<pd){pd=dd;pick=l}}
+  return pick;
+}
+const xAt=(l,y)=>(l.r-y*Math.sin(l.t))/Math.cos(l.t);
+let PX=new Float32Array(1),PY=new Float32Array(1),QX=new Float32Array(1),QY=new Float32Array(1),dbg=[];
+
+function detect(){
+  const d=wx.getImageData(0,0,W,H).data,v=new Float32Array(W*H);
+  for(let i=0,p=0;i<W*H;i++,p+=4){const r=d[p],g=d[p+1],b=d[p+2];v[i]=Math.max(0.3*r+0.59*g+0.11*b,(r+g)/2-b*0.3)}
+  const top=Math.round(H*+$('sTop').value),sens=+$('sSens').value,th=150-sens*12;
+  if(PX.length<W*H){PX=new Float32Array(W*H);PY=new Float32Array(W*H);QX=new Float32Array(W*H);QY=new Float32Array(W*H)}
+  let nl=0,nr=0;dbg=[];
+  for(let y=Math.max(top,1);y<H-1;y++){
+    const f=(y-top)/(H-top),half=W*(0.12+0.75*f);
+    const x0=Math.max(1,Math.floor(W/2-half)),x1=Math.min(W-2,Math.ceil(W/2+half));
+    for(let x=x0;x<=x1;x++){const i=y*W+x;
+      const gx=v[i-W+1]+2*v[i+1]+v[i+W+1]-v[i-W-1]-2*v[i-1]-v[i+W-1];
+      const gy=v[i+W-1]+2*v[i+W]+v[i+W+1]-v[i-W-1]-2*v[i-W]-v[i-W+1];
+      const ax=Math.abs(gx),ay=Math.abs(gy);
+      if(ax+ay<th||ax<ay*0.45)continue;
+      if(x<W/2){PX[nl]=x;PY[nl++]=y}else{QX[nr]=x;QY[nr++]=y}
+      if(dbg.length<4000)dbg.push(x,y);
+    }
+  }
+  const minV=Math.max(10,(H-top)*0.18);
+  const l=nl?hough(PX,PY,nl,TL,minV):null,r=nr?hough(QX,QY,nr,TR,minV):null;
+  const okL=l&&(x=>x>-W*0.6&&x<W*0.6)(xAt(l,H)),okR=r&&(x=>x>W*0.4&&x<W*1.6)(xAt(r,H));
+  L=smooth(L,okL?l:null);R=smooth(R,okR?r:null);
+}
+function smooth(p,n){
+  if(n){if(!p||p.miss>8)return{r:n.r,t:n.t,miss:0};const a=0.35;return{r:p.r*(1-a)+n.r*a,t:p.t*(1-a)+n.t*a,miss:0}}
+  if(p){p.miss++;return p.miss>15?null:p}return null;
+}
+
+/* ---------- guidance ---------- */
+function beep(){if(!actx||!$('cBeep').checked)return;const n=performance.now();if(n-lastBeep<700)return;lastBeep=n;
+  const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=880;g.gain.value=0.15;o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+0.18)}
+function guide(){
+  const G=$('guide');let off=null,txt='차선 찾는 중',sub='차선이 화면 아래쪽에 보이게 맞춰 주세요';
+  const l=L&&L.miss<=8?L:null,r=R&&R.miss<=8?R:null;
+  if(l&&r){const xl=xAt(l,H),xr=xAt(r,H);if(xr-xl>W*0.25){laneW=laneW?laneW*0.9+(xr-xl)*0.1:xr-xl;off=(W/2-(xl+xr)/2)/(xr-xl)}}
+  else if(l&&laneW){off=(W/2-(xAt(l,H)+laneW/2))/laneW;sub='왼쪽 차선만 보임'}
+  else if(r&&laneW){off=(W/2-(xAt(r,H)-laneW/2))/laneW;sub='오른쪽 차선만 보임'}
+  G.classList.remove('flash');G.style.color='';
+  if(off!==null){
+    const a=Math.abs(off),side=off>0?'왼쪽':'오른쪽';
+    if(a<0.08){txt='중앙 유지 중';G.style.color='var(--ok)'}
+    else if(a<0.2)txt=side+'으로 살짝';
+    else if(a<0.32){txt=side+'으로 이동';G.style.color='var(--acc)'}
+    else{txt='차선 이탈 주의';G.classList.add('flash');beep()}
+    if(l&&r)sub='중앙에서 '+(off>0?'오른쪽':'왼쪽')+'으로 '+Math.round(a*100)+'% 치우침';
+    $('pct').textContent=(off>0?'→ ':'← ')+Math.round(a*100)+'%';
+    $('dot').style.left=Math.max(2,Math.min(98,50+off*120))+'%';
+  }else{$('pct').textContent='–';$('dot').style.left='50%'}
+  G.textContent=txt;$('sub').textContent=sub;
+}
+
+/* ---------- render ---------- */
+function render(source){
+  vx.drawImage(source,0,0,view.width,view.height);
+  const s=view.width/W,top=H*+$('sTop').value;
+  vx.save();vx.scale(s,s);
+  vx.strokeStyle='#ffffff40';vx.setLineDash([4,4]);vx.lineWidth=1/s*2;
+  vx.beginPath();vx.moveTo(0,top);vx.lineTo(W,top);vx.stroke();vx.setLineDash([]);
+  if($('cDbg').checked){vx.fillStyle='#00e5ff';for(let i=0;i<dbg.length;i+=2)vx.fillRect(dbg[i],dbg[i+1],1,1)}
+  const yt=top+(H-top)*0.1;
+  if(L&&R){vx.fillStyle='rgba(61,220,132,.28)';vx.beginPath();vx.moveTo(xAt(L,H),H);vx.lineTo(xAt(L,yt),yt);vx.lineTo(xAt(R,yt),yt);vx.lineTo(xAt(R,H),H);vx.fill()}
+  for(const ln of[L,R])if(ln){vx.strokeStyle=ln.miss?'#ffcc1a80':'#ffcc1a';vx.lineWidth=4;vx.beginPath();vx.moveTo(xAt(ln,H),H);vx.lineTo(xAt(ln,yt),yt);vx.stroke()}
+  if(L&&R){vx.strokeStyle='#fff';vx.lineWidth=2;vx.setLineDash([6,5]);vx.beginPath();vx.moveTo((xAt(L,H)+xAt(R,H))/2,H);vx.lineTo((xAt(L,yt)+xAt(R,yt))/2,yt);vx.stroke();vx.setLineDash([])}
+  vx.fillStyle='#ff4d3d';vx.beginPath();vx.moveTo(W/2,H-14);vx.lineTo(W/2-7,H);vx.lineTo(W/2+7,H);vx.fill();
+  vx.restore();
+}
+
+function frame(now){
+  requestAnimationFrame(frame);
+  if(paused)return;
+  let source=null;
+  if(src==='demo'){drawDemo((now-t0)/1000);source=demo}
+  else if(src==='video'){if(video.readyState<2)return;source=video}
+  else if(src==='img')source=img;
+  if(!source)return;
+  wx.drawImage(source,0,0,W,H);
+  detect();render(source);guide();
+}
+
+function audioOn(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume()}catch(e){}}
+function stopCam(){const s=video.srcObject;if(s){s.getTracks().forEach(t=>t.stop());video.srcObject=null}}
+
+$('bCam').addEventListener('click',async()=>{
+  audioOn();
+  try{
+    const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
+    stopCam();video.removeAttribute('src');video.srcObject=st;await video.play();
+    sizeFor(video.videoWidth||1280,video.videoHeight||720);src='video';paused=false;msg('실시간 카메라 분석 중');
+  }catch(e){msg('이 화면에서는 실시간 카메라가 막혀 있어요. "동영상 촬영·선택"으로 주행 영상을 찍으면 바로 분석합니다.')}
+});
+$('fVid').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f)return;audioOn();stopCam();
+  video.srcObject=null;video.src=URL.createObjectURL(f);
+  video.onloadedmetadata=()=>{sizeFor(video.videoWidth,video.videoHeight);video.play().catch(()=>{});src='video';paused=false;msg('동영상 분석 중 (반복 재생)')};
+});
+$('fImg').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f)return;const im=new Image();
+  im.onload=()=>{img=im;sizeFor(im.width,im.height);src='img';paused=false;msg('사진 분석 결과')};im.src=URL.createObjectURL(f);
+});
+$('bDemo').addEventListener('click',()=>{audioOn();stopCam();video.pause();sizeFor(640,360);src='demo';paused=false;msg('가상 도로 데모')});
+$('bPause').addEventListener('click',()=>{paused=!paused;$('bPause').textContent=paused?'계속':'일시정지';if(src==='video')paused?video.pause():video.play().catch(()=>{})});
+addEventListener('resize',()=>{const r=H/W;const cw=Math.min(view.clientWidth||640,900)*(devicePixelRatio||1);view.width=Math.round(cw);view.height=Math.round(cw*r)});
+
+/* ---------- speed & heading ---------- */
+const dirs=['북','북동','동','남동','남','남서','서','북서'];
+let prev=null,gpsHead=null,gpsSpd=0;
+function showHead(d){d=(d%360+360)%360;$('hdg').textContent=dirs[Math.round(d/45)%8];$('hdgDeg').textContent=Math.round(d)+'°'}
+function onPos(p){
+  const c=p.coords;let v=c.speed;
+  if((v==null||isNaN(v))&&prev){const dt=(p.timestamp-prev.t)/1000;if(dt>0.5){const R0=6371000,la=c.latitude*DEG,lb=prev.lat*DEG,dl=(c.longitude-prev.lon)*DEG;
+    const dist=R0*Math.acos(Math.min(1,Math.sin(la)*Math.sin(lb)+Math.cos(la)*Math.cos(lb)*Math.cos(dl)));v=dist/dt}}
+  prev={t:p.timestamp,lat:c.latitude,lon:c.longitude};
+  if(v!=null&&!isNaN(v)){gpsSpd=v;$('spd').textContent=Math.round(v*3.6)}
+  if(c.heading!=null&&!isNaN(c.heading)&&gpsSpd>1.5){gpsHead=c.heading;showHead(c.heading)}else gpsHead=null;
+}
+function onOri(e){
+  if(gpsHead!=null)return;
+  let d=null;if(e.webkitCompassHeading!=null)d=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)d=360-e.alpha;
+  if(d==null)return;
+  if(d!=null){d+=(screen.orientation?.angle||0);showHead(d)}
+}
+$('bNav').addEventListener('click',async()=>{
+  let ok=0;
+  try{if(navigator.geolocation){navigator.geolocation.watchPosition(p=>{ok=1;onPos(p)},er=>{$('spd').textContent='×';$('hdg').textContent='×';msg('GPS가 차단됨 ('+(er.code===1?'권한 거부':er.code===2?'위치 신호 없음':'시간 초과')+'). Claude 앱 밖 크롬에서 열어야 동작합니다.')},{enableHighAccuracy:true,maximumAge:0,timeout:15000})}}catch(e){}
+  try{if(window.DeviceOrientationEvent?.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+  addEventListener('deviceorientationabsolute',onOri);addEventListener('deviceorientation',onOri);
+  msg('GPS 신호를 기다리는 중… (움직일 때 속도·방향이 표시됩니다)');
+});
+
+try{if(window.self!==window.top)$('warn').hidden=false}catch(e){$('warn').hidden=false}
+sizeFor(640,360);
+vx.fillStyle='#22252a';vx.fillRect(0,0,view.width,view.height);
+vx.fillStyle='#a7abb2';vx.font=(view.width/26|0)+'px "Noto Sans KR",sans-serif';vx.textAlign='center';
+vx.fillText('아래 버튼으로 영상 소스를 고르세요',view.width/2,view.height/2);
+requestAnimationFrame(frame);
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
