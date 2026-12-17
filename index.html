@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>차선 유지 보조 데모</title>
-<meta name="claude:search" content="스마트폰에서 도로 영상이나 사진의 차선을 찾아 화면에 표시하고, 차로 중앙에서 얼마나 벗어났는지와 핸들 방향 안내를 보여주는 차선 인식 데모입니다. GPS 속도(km/h)와 동서남북 방향도 보여 주며, 동영상을 촬영하거나 고르면 바로 분석하고, 시작하면 가상 도로 데모가 돌아갑니다. 어두운 아스팔트 화면에 노란 차선 표시가 겹쳐지는 차선 이탈 경고, 차선 유지 보조(LKA) 시뮬레이터 형태입니다.">
+<meta name="claude:search" content="스마트폰에서 도로 영상이나 사진의 차선을 찾아 화면에 표시하고, 차로 중앙에서 얼마나 벗어났는지와 핸들 방향 안내를 보여주는 차선 인식 데모입니다. GPS 속도(km/h)와 동서남북 방향을 보여 주고, 사람이나 동물이 보이면 깜빡이는 빨간 원으로 표시하며, 동영상을 촬영하거나 고르면 바로 분석하고, 시작하면 가상 도로 데모가 돌아갑니다. 어두운 아스팔트 화면에 노란 차선 표시가 겹쳐지는 차선 이탈 경고, 차선 유지 보조(LKA) 시뮬레이터 형태입니다.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700;900&display=swap" rel="stylesheet">
 <style>
@@ -78,6 +78,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
   <label>차선 민감도<input id="sSens" type="range" min="1" max="10" step="1" value="6"></label>
   <label class="chk"><input id="cBeep" type="checkbox"> 이탈 경고음</label>
   <label class="chk"><input id="cDbg" type="checkbox"> 인식 점 표시</label>
+  <label class="chk"><input id="cObj" type="checkbox" checked> 사람·동물 감지 (빨간 원)</label>
 </div>
 
 <p class="note">테스트·학습용 데모입니다. 차량을 제어하지 않고 안내만 합니다. 운전 중에는 휴대폰을 만지지 말고, 반드시 거치대에 고정한 뒤 사용하거나 동승자가 조작하세요.</p>
@@ -86,6 +87,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
   <li>휴대폰을 거치대에 가로로 고정하고 카메라가 도로 앞쪽을 보게 합니다.</li>
   <li><b>실시간 카메라</b>가 막혀 있으면 <b>동영상 촬영·선택</b>으로 주행 영상을 찍거나 고르면 바로 분석합니다.</li>
   <li><b>속도·방향 켜기</b>는 GPS로 속도(km/h)와 진행 방향을 보여 줍니다. 위치 권한을 허용해야 하며, 방향은 움직일 때 정확해집니다.</li>
+  <li>사람이나 동물이 보이면 깜빡이는 빨간 원으로 표시합니다. 처음 한 번 감지 모델(몇 MB)을 내려받습니다.</li>
   <li>차선이 잘 안 잡히면 분석 시작 높이를 수평선 바로 아래로 맞추고, 민감도를 조절하세요.</li>
 </ol>
 </main>
@@ -223,7 +225,8 @@ function frame(now){
   else if(src==='img')source=img;
   if(!source)return;
   wx.drawImage(source,0,0,W,H);
-  detect();render(source);guide();
+  detect();render(source);runDet(source,now);drawObjs(now);guide();
+  if(objs.length){const n=[...new Set(objs.map(o=>o.n))].join(', ');$('sub').textContent='주의: '+n+' 감지됨';$('sub').style.color='#ff4d3d'}else $('sub').style.color='';
 }
 
 function audioOn(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume()}catch(e){}}
@@ -249,6 +252,38 @@ $('fImg').addEventListener('change',e=>{
 $('bDemo').addEventListener('click',()=>{audioOn();stopCam();video.pause();sizeFor(640,360);src='demo';paused=false;msg('가상 도로 데모')});
 $('bPause').addEventListener('click',()=>{paused=!paused;$('bPause').textContent=paused?'계속':'일시정지';if(src==='video')paused?video.pause():video.play().catch(()=>{})});
 addEventListener('resize',()=>{const r=H/W;const cw=Math.min(view.clientWidth||640,900)*(devicePixelRatio||1);view.width=Math.round(cw);view.height=Math.round(cw*r)});
+
+/* ---------- people & animals ---------- */
+const KO={person:'사람',bird:'새',cat:'고양이',dog:'개',horse:'말',sheep:'양',cow:'소',elephant:'코끼리',bear:'곰',zebra:'얼룩말',giraffe:'기린'};
+let model=null,loading=false,objs=[],busy=false,lastDet=0;
+function loadJS(u){return new Promise((ok,no)=>{const e=document.createElement('script');e.src=u;e.onload=ok;e.onerror=no;document.head.appendChild(e)})}
+async function loadModel(){
+  if(model||loading)return;loading=true;msg('사람·동물 감지 모델 불러오는 중…');
+  try{await loadJS('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
+    await loadJS('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
+    model=await cocoSsd.load({base:'lite_mobilenet_v2'});msg('사람·동물 감지 준비 완료');
+  }catch(e){msg('사람·동물 감지 모델을 불러오지 못했어요 (인터넷 연결 확인).');$('cObj').checked=false}
+  loading=false;
+}
+function srcSize(s){return s===video?[video.videoWidth,video.videoHeight]:s===img?[img.naturalWidth,img.naturalHeight]:[s.width,s.height]}
+async function runDet(source,now){
+  if(!$('cObj').checked){objs=[];return}
+  if(!model){loadModel();return}
+  if(busy||now-lastDet<200)return;busy=true;lastDet=now;
+  try{const [w,h]=srcSize(source);const r=await model.detect(source,10,0.45);
+    objs=r.filter(o=>KO[o.class]).map(o=>({x:(o.bbox[0]+o.bbox[2]/2)/w,y:(o.bbox[1]+o.bbox[3]/2)/h,rx:o.bbox[2]/w/2,ry:o.bbox[3]/h/2,n:o.class==='person'?'사람':'동물'}));
+  }catch(e){}
+  busy=false;
+}
+function drawObjs(now){
+  if(!objs.length||Math.floor(now/250)%2)return;
+  const vw=view.width,vh=view.height,lw=Math.max(3,vw/120);
+  vx.save();vx.strokeStyle='#ff2a1a';vx.lineWidth=lw;vx.fillStyle='#ff2a1a';vx.font='700 '+Math.round(vw/28)+'px "Noto Sans KR",sans-serif';vx.textAlign='center';
+  for(const o of objs){const cx=o.x*vw,cy=o.y*vh,rx=o.rx*vw*1.1+lw,ry=o.ry*vh*1.08+lw;
+    vx.beginPath();vx.ellipse(cx,cy,rx,ry,0,0,Math.PI*2);vx.stroke();
+    vx.fillText(o.n,cx,Math.max(vw/28,cy-ry-lw))}
+  vx.restore();
+}
 
 /* ---------- speed & heading ---------- */
 const dirs=['북','북동','동','남동','남','남서','서','북서'];
