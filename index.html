@@ -15,7 +15,8 @@ main{max-width:900px;margin:0 auto;padding:12px 14px 40px}
 h1{font-size:clamp(24px,6vw,36px);line-height:1.1;margin:6px 0 10px;font-weight:900}
 h1 span{color:var(--acc)}
 .stage{position:relative;border-radius:14px;overflow:hidden;background:#000}
-canvas#view{display:block;width:100%;height:auto}
+canvas#view{display:block;width:100%;height:auto;position:relative}
+canvas#gl{position:absolute;left:0;top:0;width:100%;height:100%}
 .hud{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;margin:12px 0}
 #guide{font-size:clamp(26px,7vw,40px);font-weight:900;line-height:1.1}
 #sub{color:var(--dim);font-size:14px}
@@ -49,10 +50,10 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 </head>
 <body>
 <main>
-<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.8</small></h1>
+<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.9</small></h1>
 
 <p id="warn" class="note" hidden>Claude 앱 안에서는 보안 정책상 실시간 카메라·GPS 속도·나침반이 차단됩니다. 이 화면에서는 "동영상 촬영·선택"과 가상 데모만 동작합니다.</p>
-<div class="stage"><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
+<div class="stage"><canvas id="gl" aria-hidden="true"></canvas><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
 
 <div class="hud">
   <div><div id="guide">준비</div><div id="sub">아래에서 영상 소스를 고르세요</div></div>
@@ -105,17 +106,52 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 const $=i=>document.getElementById(i);
 const view=$('view'),vx=view.getContext('2d');
 const work=document.createElement('canvas'),wx=work.getContext('2d',{willReadFrequently:true});
+/* ---------- GPU path: the picture is drawn and tone-corrected by WebGL; the analysis copy
+   is scaled down on the GPU too, so only a small 320px image is read back ---------- */
+const glc=$('gl');
+const G=(()=>{try{
+  const gl=glc.getContext('webgl',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance'});if(!gl)return null;
+  const sh=(t,c)=>{const o=gl.createShader(t);gl.shaderSource(o,c);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o};
+  const pr=gl.createProgram();
+  gl.attachShader(pr,sh(gl.VERTEX_SHADER,'attribute vec2 p;uniform float fy;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,.5-fy*p.y*.5);gl_Position=vec4(p,0.,1.);}'));
+  gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,`precision mediump float;varying vec2 uv;uniform sampler2D t;uniform vec3 tone;uniform vec2 bc;uniform float mode;
+void main(){vec3 c=texture2D(t,uv).rgb;
+ if(mode>.5){vec3 v=clamp((c*255.-tone.x)/(tone.y-tone.x),0.,1.);vec3 w=v*v*v;c=pow(max(v,vec3(1e-4)),vec3(tone.z))*(1.-w)+v*w;}
+ else if(mode>-.5){c=(c*bc.x-.5)*bc.y+.5;}
+ gl_FragColor=vec4(clamp(c,0.,1.),1.);}`));
+  gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))return null;gl.useProgram(pr);
+  const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  const ap=gl.getAttribLocation(pr,'p');gl.enableVertexAttribArray(ap);gl.vertexAttribPointer(ap,2,gl.FLOAT,false,0,0);
+  const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+  for(const [k,v] of [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+  const u=n=>gl.getUniformLocation(pr,n),U={fy:u('fy'),tone:u('tone'),bc:u('bc'),mode:u('mode')};
+  const ft=gl.createTexture(),fb=gl.createFramebuffer();let fw=0,fh=0;
+  return{
+    upload(s){gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,s)},
+    draw(mode,w,h,toFb){gl.bindFramebuffer(gl.FRAMEBUFFER,toFb?fb:null);gl.viewport(0,0,w,h);
+      gl.uniform1f(U.fy,toFb?-1:1);gl.uniform1f(U.mode,mode);gl.uniform3f(U.tone,tLo,Math.max(tHi,tLo+1),tG);gl.uniform2f(U.bc,+$('sBri').value,+$('sCon').value);
+      gl.bindTexture(gl.TEXTURE_2D,tex);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)},
+    read(mode,w,h,out){
+      if(w!==fw||h!==fh){fw=w;fh=h;gl.bindTexture(gl.TEXTURE_2D,ft);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,ft,0)}
+      this.draw(mode,w,h,true);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,out);gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
+  }}catch(e){return null}})();
+if(!G)glc.hidden=true;
+let PIX=new Uint8Array(4);
 const demo=document.createElement('canvas');demo.width=640;demo.height=360;const dx=demo.getContext('2d');
 const video=document.createElement('video');video.playsInline=true;video.muted=true;video.loop=true;video.setAttribute('playsinline','');
 let W=320,H=180,src=null,img=null,paused=false,t0=performance.now(),actx=null,lastBeep=0,laneW=0;
 let L=null,R=null;
 const msg=t=>$('msg').textContent=t;
 
+/* display size: device pixels, but at most 2x (a 3x screen just costs time) */
+function fitView(){const cw=Math.min(view.clientWidth||640,900)*Math.min(devicePixelRatio||1,2);
+  view.width=glc.width=Math.round(cw);view.height=glc.height=Math.round(cw*H/W)}
 function sizeFor(w,h){
   W=320;H=Math.max(120,Math.min(600,Math.round(320*h/w)));
   work.width=W;work.height=H;
-  const cw=Math.min(view.clientWidth||640,900)*(devicePixelRatio||1);
-  view.width=Math.round(cw);view.height=Math.round(cw*H/W);
+  fitView();
   L=R=null;laneW=0;
 }
 
@@ -157,9 +193,9 @@ function hough(px,py,n,T,minV){
 const xAt=(l,y)=>(l.r-y*Math.sin(l.t))/Math.cos(l.t);
 let PX=new Float32Array(1),PY=new Float32Array(1),QX=new Float32Array(1),QY=new Float32Array(1),dbg=[];
 
-function imgFilter(){if(toneId)return 'url(#'+toneId+')';const b=+$('sBri').value,c=+$('sCon').value;return b===1&&c===1?'none':'brightness('+b+') contrast('+c+')'}
-function detect(){
-  const d=wx.getImageData(0,0,W,H).data,v=new Float32Array(W*H);
+function imgFilter(){if($('cAuto').checked)return 'none';const b=+$('sBri').value,c=+$('sCon').value;return b===1&&c===1?'none':'brightness('+b+') contrast('+c+')'}
+function detect(d){
+  const v=new Float32Array(W*H);
   for(let i=0,p=0;i<W*H;i++,p+=4){const r=d[p],g=d[p+1],b=d[p+2];v[i]=Math.max(0.3*r+0.59*g+0.11*b,(r+g)/2-b*0.3)}
   const top=Math.round(H*+$('sTop').value),sens=+$('sSens').value,th=150-sens*12;
   { /* auto contrast: stretch the road area's 2nd..98th percentile to full range, so washed-out frames still show the paint */
@@ -215,7 +251,8 @@ function guide(){
 
 /* ---------- render ---------- */
 function render(source){
-  vx.filter=imgFilter();vx.drawImage(source,0,0,view.width,view.height);vx.filter='none';
+  if(G)vx.clearRect(0,0,view.width,view.height);
+  else{vx.filter=imgFilter();vx.drawImage(source,0,0,view.width,view.height);vx.filter='none'}
   const s=view.width/W,top=H*+$('sTop').value;
   vx.save();vx.scale(s,s);
   vx.strokeStyle='#ffffff40';vx.setLineDash([4,4]);vx.lineWidth=1/s*2;
@@ -229,17 +266,29 @@ function render(source){
   vx.restore();
 }
 
+/* work only when there is a new picture (camera/video frames via requestVideoFrameCallback),
+   at most ~30 times a second for the display and ~15 times a second for lane analysis */
+let newVF=true,lastDraw=0,lastLane=0,aeTone=false;
+const hasVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
+function onVF(){newVF=true;video.requestVideoFrameCallback(onVF)}
+if(hasVFC)video.requestVideoFrameCallback(onVF);
 function frame(now){
   requestAnimationFrame(frame);
   if(paused)return;
   let source=null;
-  if(src==='demo'){drawDemo((now-t0)/1000);source=demo}
-  else if(src==='video'){if(video.readyState<2)return;source=video}
-  else if(src==='img')source=img;
+  if(src==='demo'){if(now-lastDraw<33)return;drawDemo((now-t0)/1000);source=demo}
+  else if(src==='video'){if(video.readyState<2)return;if(hasVFC?!newVF:now-lastDraw<33)return;newVF=false;source=video}
+  else if(src==='img'){if(now-lastDraw<66)return;source=img}
   if(!source)return;
-  autoExposure(source,now);
-  wx.filter=imgFilter();wx.drawImage(source,0,0,W,H);wx.filter='none';
-  detect();render(source);runDet(source,now);drawObjs(now);guide();
+  lastDraw=now;
+  const auto=$('cAuto').checked&&src!=='demo',lane=now-lastLane>=60;
+  if(G){
+    G.upload(source);
+    if(lane){if(PIX.length!==W*H*4)PIX=new Uint8Array(W*H*4);G.read(auto?-1:0,W,H,PIX)}
+    G.draw(auto&&aeTone?1:auto?-1:0,glc.width,glc.height,false);
+  }else if(lane){wx.filter=imgFilter();wx.drawImage(source,0,0,W,H);wx.filter='none';PIX=wx.getImageData(0,0,W,H).data}
+  if(lane){lastLane=now;autoExposure(PIX,now);detect(PIX)}
+  render(source);runDet(source,now);drawObjs(now);guide();
   if(objs.length){const n=[...new Set(objs.map(o=>o.n))].join(', ');$('sub').textContent='주의: '+n+' 감지됨';$('sub').style.color='#ff4d3d'}else $('sub').style.color='';
 }
 
@@ -254,7 +303,7 @@ view.addEventListener('click',async e=>{
 function stopCam(){const s=video.srcObject;if(s){s.getTracks().forEach(t=>t.stop());video.srcObject=null;camTrack=null}}
 
 async function openCam(id){
-  const v={width:{ideal:1920},height:{ideal:1080}};
+  const v={width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}};
   if(id)v.deviceId={exact:id};else v.facingMode={ideal:'environment'};
   return navigator.mediaDevices.getUserMedia({video:v,audio:false});
 }
@@ -321,29 +370,19 @@ $('fImg').addEventListener('change',e=>{
 });
 $('bDemo').addEventListener('click',()=>{audioOn();stopCam();video.pause();sizeFor(640,360);src='demo';paused=false;msg('가상 도로 데모')});
 $('bPause').addEventListener('click',()=>{paused=!paused;$('bPause').textContent=paused?'계속':'일시정지';if(src==='video')paused?video.pause():video.play().catch(()=>{})});
-addEventListener('resize',()=>{const r=H/W;const cw=Math.min(view.clientWidth||640,900)*(devicePixelRatio||1);view.width=Math.round(cw);view.height=Math.round(cw*r)});
+addEventListener('resize',fitView);
 
 /* ---------- auto exposure ----------
    1) camera side: lower exposure compensation while bright areas clip (like a phone camera's highlight metering),
       raise it again when the picture is dark and nothing clips
    2) software side: a tone curve (black/white point + gamma) that lifts the darker parts back up */
-const meter=document.createElement('canvas');meter.width=64;meter.height=36;const mx=meter.getContext('2d',{willReadFrequently:true});
-const svgNS='http://www.w3.org/2000/svg',toneSvg=document.createElementNS(svgNS,'svg');
-toneSvg.setAttribute('width','0');toneSvg.setAttribute('height','0');toneSvg.setAttribute('aria-hidden','true');toneSvg.style.cssText='position:absolute;width:0;height:0;overflow:hidden';document.body.appendChild(toneSvg);
-let toneId=null,toneN=0,tLo=0,tHi=255,tG=1,lastAE=0,aeEv=null,aeBusy=false,aeCeil=null,aeCeilT=0;
+let tLo=0,tHi=255,tG=1,lastAE=0,aeEv=null,aeBusy=false,aeCeil=null,aeCeilT=0;
 function aeReset(){aeEv=null;aeCeil=null}
-function setTone(){
-  const tv=[];for(let i=0;i<=16;i++){const x=i*255/16;const v=Math.max(0,Math.min(1,(x-tLo)/(tHi-tLo))),w=v**3;tv.push((v**tG*(1-w)+v*w).toFixed(3))}
-  const f=document.createElementNS(svgNS,'filter'),ct=document.createElementNS(svgNS,'feComponentTransfer');f.id='tone'+(++toneN);f.setAttribute('color-interpolation-filters','sRGB');
-  for(const c of 'RGB'){const fn=document.createElementNS(svgNS,'feFunc'+c);fn.setAttribute('type','table');fn.setAttribute('tableValues',tv.join(' '));ct.appendChild(fn)}
-  f.appendChild(ct);toneSvg.appendChild(f);while(toneSvg.children.length>2)toneSvg.firstChild.remove();toneId=f.id;
-}
-function autoExposure(source,now){
-  if(!$('cAuto').checked||src==='demo'){toneId=null;return}
+function autoExposure(d,now){
+  if(!$('cAuto').checked||src==='demo'){aeTone=false;return}
   if(now<lastAE+250)return;lastAE=now;
-  let d;try{mx.drawImage(source,0,0,64,36);d=mx.getImageData(0,0,64,36).data}catch(e){return}
-  const hist=new Uint32Array(256),N=d.length/4;let clip=0,sum=0;
-  for(let p=0;p<d.length;p+=4){const r=d[p],g=d[p+1],b=d[p+2],y=(0.3*r+0.59*g+0.11*b)|0;hist[y]++;sum+=y;if(Math.max(r,g,b)>=250)clip++}
+  const hist=new Uint32Array(256);let N=0,clip=0,sum=0;
+  for(let p=0;p<d.length;p+=16){N++;const r=d[p],g=d[p+1],b=d[p+2],y=(0.3*r+0.59*g+0.11*b)|0;hist[y]++;sum+=y;if(Math.max(r,g,b)>=250)clip++}
   clip/=N;const mean=sum/N;
   const pct=q=>{let a=0,i=0;for(;i<255&&(a+=hist[i])<N*q;i++);return i};
   /* camera exposure (live camera only, where the browser exposes it) */
@@ -362,11 +401,10 @@ function autoExposure(source,now){
   /* software tone curve */
   let lo=Math.min(50,pct(0.01)),hi=Math.max(lo+80,pct(0.995));hi=Math.min(255,hi);
   const m=Math.max(0.05,Math.min(0.95,(pct(0.5)-lo)/(hi-lo))),g=Math.max(0.7,Math.min(1.4,Math.log(0.38)/Math.log(m)));
-  const a=toneId?0.25:1;tLo+=(lo-tLo)*a;tHi+=(hi-tHi)*a;tG+=(g-tG)*a;
-  setTone();
+  const a=aeTone?0.25:1;tLo+=(lo-tLo)*a;tHi+=(hi-tHi)*a;tG+=(g-tG)*a;aeTone=true;
 }
 $('cAuto').addEventListener('change',()=>{const on=$('cAuto').checked;$('sBri').disabled=$('sCon').disabled=on;
-  if(!on){toneId=null;try{$('sEv').value=localStorage.getItem('lane.sEv')??0}catch(e){$('sEv').value=0}}
+  if(!on){aeTone=false;try{$('sEv').value=localStorage.getItem('lane.sEv')??0}catch(e){$('sEv').value=0}}
   aeReset();camTune()});
 
 /* ---------- people & animals ---------- */
@@ -378,7 +416,8 @@ async function loadModel(){
   if(model||loading)return;loading=true;msg('사람·동물 감지 모델 불러오는 중… (처음 한 번, 수십 MB)');
   try{await loadJS('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
     await loadJS('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
-    model=await cocoSsd.load({base:'mobilenet_v2'});msg('사람·동물 감지 준비 완료');
+    try{await tf.setBackend('webgl')}catch(e){}await tf.ready();
+    model=await cocoSsd.load({base:'lite_mobilenet_v2'});msg('사람·동물 감지 준비 완료');
   }catch(e){msg('사람·동물 감지 모델을 불러오지 못했어요 (인터넷 연결 확인).');$('cObj').checked=false}
   loading=false;
 }
@@ -403,7 +442,7 @@ function track(dets){
 async function runDet(source,now){
   if(!$('cObj').checked){objs=[];tracks=[];return}
   if(!model){loadModel();return}
-  if(busy||now-lastDet<150)return;busy=true;lastDet=now;
+  if(busy||now-lastDet<250)return;busy=true;lastDet=now;
   try{const [w,h]=srcSize(source);const r=await model.detect(source,10,0.4);
     track(r.filter(o=>KO[o.class]&&o.score>=MIN_SCORE).map(o=>({x:(o.bbox[0]+o.bbox[2]/2)/w,y:(o.bbox[1]+o.bbox[3]/2)/h,rx:o.bbox[2]/w/2,ry:o.bbox[3]/h/2,c:o.class==='person'?'person':'animal',s:o.score})));
   }catch(e){}
@@ -445,7 +484,7 @@ $('bNav').addEventListener('click',async()=>{
   msg('GPS 신호를 기다리는 중… (움직일 때 속도·방향이 표시됩니다)');
 });
 
-try{if(!['1.6','1.7'].includes(localStorage.getItem('lane.ver'))){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.7')}}catch(e){}
+try{if(!['1.6','1.7','1.8','1.9'].includes(localStorage.getItem('lane.ver'))){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.7')}}catch(e){}
 for(const id of['sTop','sSens','sEv','sBri','sCon']){const e=$(id);try{const v=localStorage.getItem('lane.'+id);if(v!==null)e.value=v}catch(er){}
   e.addEventListener('input',()=>{try{localStorage.setItem('lane.'+id,e.value)}catch(er){}})}
 try{const v=localStorage.getItem('lane.cAuto');if(v!==null)$('cAuto').checked=v==='1'}catch(e){}
