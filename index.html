@@ -32,6 +32,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 .set label{display:grid;gap:4px;font-size:14px;color:var(--dim)}
 .set .chk{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:16px}
 input[type=range]{width:100%;height:32px;accent-color:var(--acc)}
+select{font:16px 'Noto Sans KR',sans-serif;min-height:44px;border-radius:10px;background:#16181b;color:var(--ink);border:1px solid #444;padding:0 8px}
 input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 .nav{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:center;margin:0 0 12px}
 .nav>div{background:var(--panel);border-radius:12px;padding:8px 12px;display:flex;align-items:baseline;gap:8px}
@@ -48,7 +49,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 </head>
 <body>
 <main>
-<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.4</small></h1>
+<h1>차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v1.5</small></h1>
 
 <p id="warn" class="note" hidden>Claude 앱 안에서는 보안 정책상 실시간 카메라·GPS 속도·나침반이 차단됩니다. 이 화면에서는 "동영상 촬영·선택"과 가상 데모만 동작합니다.</p>
 <div class="stage"><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
@@ -76,6 +77,10 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 <div class="set">
   <label>분석 시작 높이 (수평선 아래부터)<input id="sTop" type="range" min="0.35" max="0.8" step="0.01" value="0.58"></label>
   <label>차선 민감도<input id="sSens" type="range" min="1" max="10" step="1" value="6"></label>
+  <label id="camRow" hidden>카메라 선택 (초점이 안 맞으면 다른 렌즈로)<select id="selCam"></select></label>
+  <label>카메라 노출 보정<span id="evNote"></span><input id="sEv" type="range" min="-3" max="3" step="0.1" value="-0.7"></label>
+  <label>화면 밝기<input id="sBri" type="range" min="0.5" max="1.5" step="0.05" value="0.9"></label>
+  <label>대비<input id="sCon" type="range" min="0.6" max="2" step="0.05" value="1.2"></label>
   <label class="chk"><input id="cBeep" type="checkbox"> 이탈 경고음</label>
   <label class="chk"><input id="cDbg" type="checkbox"> 인식 점 표시</label>
   <label class="chk"><input id="cObj" type="checkbox" checked> 사람·동물 감지 (빨간 원)</label>
@@ -88,6 +93,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
   <li><b>실시간 카메라</b>가 막혀 있으면 <b>동영상 촬영·선택</b>으로 주행 영상을 찍거나 고르면 바로 분석합니다.</li>
   <li><b>속도·방향 켜기</b>는 GPS로 속도(km/h)와 진행 방향을 보여 줍니다. 위치 권한을 허용해야 하며, 방향은 움직일 때 정확해집니다.</li>
   <li>사람이나 동물이 보이면 깜빡이는 빨간 원으로 표시합니다. 처음 한 번 감지 모델(몇 MB)을 내려받습니다.</li>
+  <li>화면이 하얗게 날아가면 노출 보정을 낮추고 대비를 올리세요. 설정은 저장됩니다.</li>
   <li>실시간 카메라 화면을 탭하면 그 위치로 초점을 다시 맞춥니다 (지원하는 폰에서).</li>
   <li>차선이 잘 안 잡히면 분석 시작 높이를 수평선 바로 아래로 맞추고, 민감도를 조절하세요.</li>
 </ol>
@@ -150,10 +156,15 @@ function hough(px,py,n,T,minV){
 const xAt=(l,y)=>(l.r-y*Math.sin(l.t))/Math.cos(l.t);
 let PX=new Float32Array(1),PY=new Float32Array(1),QX=new Float32Array(1),QY=new Float32Array(1),dbg=[];
 
+function imgFilter(){const b=+$('sBri').value,c=+$('sCon').value;return b===1&&c===1?'none':'brightness('+b+') contrast('+c+')'}
 function detect(){
   const d=wx.getImageData(0,0,W,H).data,v=new Float32Array(W*H);
   for(let i=0,p=0;i<W*H;i++,p+=4){const r=d[p],g=d[p+1],b=d[p+2];v[i]=Math.max(0.3*r+0.59*g+0.11*b,(r+g)/2-b*0.3)}
   const top=Math.round(H*+$('sTop').value),sens=+$('sSens').value,th=150-sens*12;
+  { /* auto contrast: stretch the road area's 2nd..98th percentile to full range, so washed-out frames still show the paint */
+    const hist=new Uint32Array(256);let n=0;for(let i=top*W;i<W*H;i+=3){hist[Math.min(255,v[i]|0)]++;n++}
+    let lo=0,hi=255,acc=0;for(;lo<255&&(acc+=hist[lo])<n*0.02;lo++);acc=0;for(;hi>0&&(acc+=hist[hi])<n*0.02;hi--);
+    if(hi-lo>8&&hi-lo<200){const k=255/(hi-lo);for(let i=top*W;i<W*H;i++)v[i]=(v[i]-lo)*k}}
   if(PX.length<W*H){PX=new Float32Array(W*H);PY=new Float32Array(W*H);QX=new Float32Array(W*H);QY=new Float32Array(W*H)}
   let nl=0,nr=0;dbg=[];
   for(let y=Math.max(top,1);y<H-1;y++){
@@ -203,7 +214,7 @@ function guide(){
 
 /* ---------- render ---------- */
 function render(source){
-  vx.drawImage(source,0,0,view.width,view.height);
+  vx.filter=imgFilter();vx.drawImage(source,0,0,view.width,view.height);vx.filter='none';
   const s=view.width/W,top=H*+$('sTop').value;
   vx.save();vx.scale(s,s);
   vx.strokeStyle='#ffffff40';vx.setLineDash([4,4]);vx.lineWidth=1/s*2;
@@ -225,7 +236,7 @@ function frame(now){
   else if(src==='video'){if(video.readyState<2)return;source=video}
   else if(src==='img')source=img;
   if(!source)return;
-  wx.drawImage(source,0,0,W,H);
+  wx.filter=imgFilter();wx.drawImage(source,0,0,W,H);wx.filter='none';
   detect();render(source);runDet(source,now);drawObjs(now);guide();
   if(objs.length){const n=[...new Set(objs.map(o=>o.n))].join(', ');$('sub').textContent='주의: '+n+' 감지됨';$('sub').style.color='#ff4d3d'}else $('sub').style.color='';
 }
@@ -240,15 +251,54 @@ view.addEventListener('click',async e=>{
 });
 function stopCam(){const s=video.srcObject;if(s){s.getTracks().forEach(t=>t.stop());video.srcObject=null;camTrack=null}}
 
+async function openCam(id){
+  const v={width:{ideal:1920},height:{ideal:1080}};
+  if(id)v.deviceId={exact:id};else v.facingMode={ideal:'environment'};
+  return navigator.mediaDevices.getUserMedia({video:v,audio:false});
+}
+const hasAF=t=>{try{return (t.getCapabilities?.().focusMode||[]).includes('continuous')}catch(e){return false}};
+async function startCam(id){
+  stopCam();
+  let st=await openCam(id);
+  if(!id&&!hasAF(st.getVideoTracks()[0])){
+    /* many phones open the wide-angle lens first, which has no autofocus: look for a rear lens that has it */
+    const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&!/front|전면|user/i.test(d.label));
+    const cur=st.getVideoTracks()[0].getSettings().deviceId;
+    for(const d of devs){if(d.deviceId===cur)continue;
+      st.getTracks().forEach(t=>t.stop());
+      try{st=await openCam(d.deviceId);if(hasAF(st.getVideoTracks()[0]))break}catch(e){}}
+  }
+  camTrack=st.getVideoTracks()[0];
+  video.removeAttribute('src');video.srcObject=st;await video.play();
+  await camTune();
+  sizeFor(video.videoWidth||1280,video.videoHeight||720);src='video';paused=false;
+  fillCams();
+}
+async function fillCams(){
+  try{const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'),cur=camTrack?.getSettings().deviceId,sel=$('selCam');
+    sel.innerHTML='';devs.forEach((d,i)=>{const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||('카메라 '+(i+1));o.selected=d.deviceId===cur;sel.appendChild(o)});
+    $('camRow').hidden=devs.length<2;
+  }catch(e){}
+}
+/* camera-side settings: continuous focus/exposure/white balance and exposure compensation */
+async function camTune(){
+  if(!camTrack)return;const c=camTrack.getCapabilities?.()||{},adv={};
+  if((c.focusMode||[]).includes('continuous'))adv.focusMode='continuous';
+  if((c.exposureMode||[]).includes('continuous'))adv.exposureMode='continuous';
+  if((c.whiteBalanceMode||[]).includes('continuous'))adv.whiteBalanceMode='continuous';
+  const ev=$('sEv');
+  if(c.exposureCompensation){const r=c.exposureCompensation,val=Math.max(r.min,Math.min(r.max,+ev.value));adv.exposureCompensation=val;ev.disabled=false;$('evNote').textContent=''}
+  else{ev.disabled=true;$('evNote').textContent=' (이 카메라는 지원 안 함: 아래 밝기를 쓰세요)'}
+  try{await camTrack.applyConstraints({advanced:[adv]})}catch(e){}
+  let af=hasAF(camTrack);msg('실시간 카메라 분석 중'+(af?' · 자동 초점 켜짐':' · 이 렌즈는 자동 초점 없음: 카메라 선택을 바꿔 보세요'));
+}
 $('bCam').addEventListener('click',async()=>{
   audioOn();
-  try{
-    const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
-    camTrack=st.getVideoTracks()[0];focusCont();
-    stopCam();video.removeAttribute('src');video.srcObject=st;await video.play();
-    sizeFor(video.videoWidth||1280,video.videoHeight||720);src='video';paused=false;msg('실시간 카메라 분석 중');
-  }catch(e){msg('이 화면에서는 실시간 카메라가 막혀 있어요. "동영상 촬영·선택"으로 주행 영상을 찍으면 바로 분석합니다.')}
+  try{await startCam()}
+  catch(e){msg('실시간 카메라를 열 수 없어요 ('+(e.name==='NotAllowedError'?'권한 거부':e.name)+'). "동영상 촬영·선택"으로 주행 영상을 찍으면 바로 분석합니다.')}
 });
+$('selCam').addEventListener('change',e=>startCam(e.target.value).catch(er=>msg('카메라 전환 실패: '+er.name)));
+$('sEv').addEventListener('change',camTune);
 $('fVid').addEventListener('change',e=>{
   const f=e.target.files[0];if(!f)return;audioOn();stopCam();
   video.srcObject=null;video.src=URL.createObjectURL(f);
@@ -338,6 +388,8 @@ $('bNav').addEventListener('click',async()=>{
   msg('GPS 신호를 기다리는 중… (움직일 때 속도·방향이 표시됩니다)');
 });
 
+for(const id of['sTop','sSens','sEv','sBri','sCon']){const e=$(id);try{const v=localStorage.getItem('lane.'+id);if(v!==null)e.value=v}catch(er){}
+  e.addEventListener('input',()=>{try{localStorage.setItem('lane.'+id,e.value)}catch(er){}})}
 try{if(window.self!==window.top)$('warn').hidden=false}catch(e){$('warn').hidden=false}
 sizeFor(640,360);
 vx.fillStyle='#22252a';vx.fillRect(0,0,view.width,view.height);
