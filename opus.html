@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>차선 유지 보조 데모</title>
+<meta name="claude:search" content="스마트폰에서 도로 영상이나 사진의 차선을 찾아 화면에 표시하고, 차로 중앙에서 얼마나 벗어났는지와 핸들 방향 안내를 보여주는 차선 인식 데모입니다. GPS 속도(km/h)와 동서남북 방향을 보여 주고, 사람이나 동물이 보이면 깜빡이는 빨간 원으로 표시하며, 동영상을 촬영하거나 고르면 바로 분석하고, 시작하면 가상 도로 데모가 돌아갑니다. 어두운 아스팔트 화면에 노란 차선 표시가 겹쳐지는 차선 이탈 경고, 차선 유지 보조(LKA) 시뮬레이터 형태입니다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#16181b;--panel:#22252a;--ink:#f2f2ee;--dim:#a7abb2;--acc:#ffcc1a;--ok:#3ddc84;--bad:#ff4d3d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+main{max-width:900px;margin:0 auto;padding:12px 14px 40px}
+h1{font-size:clamp(24px,6vw,36px);line-height:1.1;margin:6px 0 10px;font-weight:900}
+h1 span{color:var(--acc)}
+.stage{position:relative;border-radius:14px;overflow:hidden;background:#000}
+/* the picture never takes more than about half the screen, so guidance, speed and direction stay visible below it */
+canvas#view{display:block;width:100%;height:auto;max-height:min(50svh,520px);object-fit:contain;position:relative}
+canvas#gl{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:contain}
+.hud{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;margin:8px 0 6px}
+#guide{font-size:clamp(24px,6.5vw,40px);font-weight:900;line-height:1.1}
+#sub{color:var(--dim);font-size:14px}
+.bar{position:relative;height:18px;background:var(--panel);border-radius:9px;margin:0 0 12px;overflow:hidden}
+.bar::before{content:"";position:absolute;left:35%;right:35%;top:0;bottom:0;background:#2e4a3a}
+.bar i{position:absolute;top:2px;bottom:2px;width:6px;margin-left:-3px;border-radius:3px;background:var(--acc);left:50%;transition:left .1s}
+.bar b{position:absolute;left:50%;top:0;bottom:0;width:2px;background:#fff6}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+button,label.btn{font:700 16px "Noto Sans KR",sans-serif;min-height:46px;padding:10px 16px;border-radius:12px;border:0;background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center}
+button.main,label.main{background:var(--acc);color:#16181b}
+button:focus-visible,label.btn:focus-within,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+.set{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 18px;margin:16px 0;padding:14px;background:var(--panel);border-radius:12px}
+.set label{display:grid;gap:4px;font-size:14px;color:var(--dim)}
+.set .chk{display:flex;gap:8px;align-items:center;color:var(--ink);font-size:16px}
+input[type=range]{width:100%;height:32px;accent-color:var(--acc)}
+select{font:16px 'Noto Sans KR',sans-serif;min-height:44px;border-radius:10px;background:#16181b;color:var(--ink);border:1px solid #444;padding:0 8px}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
+.nav{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:stretch;margin:0 0 8px}
+.nav>div{background:var(--panel);border-radius:12px;padding:2px 10px 4px;display:flex;align-items:baseline;gap:4px;flex-wrap:wrap;line-height:1.15;white-space:nowrap}
+.nav>div>small:first-child{flex-basis:100%;font-size:12px}
+.nav button{padding:8px 12px;font-size:15px}
+.nav strong{font-size:26px;font-weight:900;color:var(--ink)}
+.nav small{color:var(--dim);font-size:12px}
+#statbar{position:fixed;left:0;right:0;bottom:0;padding:6px 14px calc(6px + env(safe-area-inset-bottom));background:#0d0e10ee;border-top:1px solid #333;font-size:13px;color:var(--dim);text-align:center;z-index:5}
+#statbar b{color:var(--acc)}
+main{padding-bottom:56px}
+#msg{color:var(--acc);font-size:14px;min-height:1.5em;margin:8px 0}
+.note{border-left:4px solid var(--bad);padding:8px 12px;background:#2a1d1c;border-radius:6px;font-size:14px;color:#f3d4cf}
+.how{color:var(--dim);font-size:14px}
+.how li{margin:4px 0}
+.flash{color:var(--bad)}
+@media (prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1 style="margin:2px 0 6px">차선 유지 <span>보조 데모</span> <small id="ver" style="font-size:16px;font-weight:700;color:var(--dim);vertical-align:middle">v2.6 <span style="font-size:12px">(Opus 비교판)</span></small></h1>
+
+<p id="warn" class="note" hidden>Claude 앱 안에서는 보안 정책상 실시간 카메라·GPS 속도·나침반이 차단됩니다. 이 화면에서는 "동영상 촬영·선택"과 가상 데모만 동작합니다.</p>
+<div class="stage"><canvas id="gl" aria-hidden="true"></canvas><canvas id="view" width="640" height="360" aria-label="차선 인식 화면"></canvas></div>
+
+<div class="hud">
+  <div><div id="guide">준비</div><div id="sub">아래에서 영상 소스를 고르세요</div></div>
+  <div id="pct" style="font-size:28px;font-weight:900;color:var(--acc)">–</div>
+</div>
+<div class="nav">
+  <div><small>속도</small><strong id="spd">–</strong><small>km/h</small></div>
+  <div><small>방향</small><strong id="hdg">–</strong><small id="hdgDeg">&nbsp;</small></div>
+  <button id="bNav">속도·방향 켜기</button>
+</div>
+<div class="bar" aria-label="차로 내 위치"><b></b><i id="dot"></i></div>
+
+<div class="btns">
+  <button id="bCam" class="main">실시간 카메라</button>
+  <label class="btn main">동영상 촬영·선택<input id="fVid" type="file" accept="video/*" capture="environment"></label>
+  <label class="btn">사진<input id="fImg" type="file" accept="image/*"></label>
+  <button id="bDemo">가상 도로 데모</button>
+  <button id="bPause">일시정지</button>
+</div>
+<div id="msg" role="status"></div>
+
+<div class="set">
+  <label><span>분석 영역 위쪽: 지평선 <b id="rTopV"></b></span><input id="rTop" type="range" min="0.15" max="0.85" step="0.01" value="0.49"></label>
+  <label><span>분석 영역 아래쪽: 보닛·대시보드 바로 위 <b id="rBotV"></b></span><input id="rBot" type="range" min="0.25" max="1" step="0.01" value="0.61"></label>
+  <label class="chk"><input id="cAutoB" type="checkbox" checked> 보닛·대시보드 자동 제외 (주행 중 움직이지 않는 아래쪽을 뺌)</label>
+  <label>차선 민감도<input id="sSens" type="range" min="1" max="10" step="1" value="6"></label>
+  <label id="camRow" hidden>카메라 선택<span id="camNote"></span><select id="selCam"></select></label>
+  <label class="chk"><input id="cAuto" type="checkbox" checked> 자동 노출 보정 (밝은 화면이 하얗게 날아가지 않게)</label>
+  <label>카메라 노출 보정<span id="evNote"></span><input id="sEv" type="range" min="-2" max="2" step="0.1" value="0"></label>
+  <label>화면 밝기<input id="sBri" type="range" min="0.5" max="1.5" step="0.05" value="0.9"></label>
+  <label>대비<input id="sCon" type="range" min="0.6" max="2" step="0.05" value="1.2"></label>
+  <label class="chk"><input id="cBeep" type="checkbox"> 이탈 경고음</label>
+  <label class="chk"><input id="cDbg" type="checkbox"> 인식 점 표시</label>
+  <label class="chk"><input id="cObj" type="checkbox" checked> 사람·동물 감지 (빨간 원)</label>
+</div>
+
+<p class="note">테스트·학습용 데모입니다. 차량을 제어하지 않고 안내만 합니다. 운전 중에는 휴대폰을 만지지 말고, 반드시 거치대에 고정한 뒤 사용하거나 동승자가 조작하세요.</p>
+
+<ol class="how">
+  <li>휴대폰을 거치대에 가로로 고정하고 카메라가 도로 앞쪽을 보게 합니다.</li>
+  <li><b>실시간 카메라</b>가 막혀 있으면 <b>동영상 촬영·선택</b>으로 주행 영상을 찍거나 고르면 바로 분석합니다.</li>
+  <li><b>속도·방향 켜기</b>는 GPS로 속도(km/h)와 진행 방향을 보여 줍니다. 위치 권한을 허용해야 하며, 방향은 움직일 때 정확해집니다.</li>
+  <li>사람이나 동물이 보이면 깜빡이는 빨간 원으로 표시합니다. 처음 한 번 감지 모델(몇 MB)을 내려받습니다.</li>
+  <li><b>자동 노출 보정</b>이 켜져 있으면 밝은 부분(하늘, TV 화면 등)이 하얗게 날아가지 않도록 카메라 노출을 스스로 낮추고, 어두워진 부분은 화면 보정으로 밝혀 줍니다. 끄면 노출·밝기·대비를 직접 조절할 수 있습니다. 설정은 저장됩니다.</li>
+  <li>실시간 카메라 화면을 탭하면 그 위치로 초점을 다시 맞춥니다 (지원하는 폰에서).</li>
+  <li>밝은 페인트 줄(어두운 바닥 위의 밝고 가는 띠)만 차선으로 보고, 왼쪽·오른쪽 선이 앞쪽 한 점으로 모이며 몇 프레임 연속 같은 자리에 보일 때만 표시합니다. 그래서 탁자 무늬나 물건 모서리는 차선으로 잡지 않습니다.</li>
+  <li>차선은 화면에서 밝게 보이는 <b>분석 띠</b> 안에서만 찾습니다. 띠 위쪽은 지평선(도로가 끝나 보이는 곳), 아래쪽은 보닛·대시보드 바로 위에 맞추세요. 폰을 세웠을 때와 눕혔을 때 따로 저장됩니다. 자동 제외를 켜 두면 주행 중 움직이지 않는 대시보드·보닛 부분을 스스로 뺍니다(주황 점선).</li>
+  <li>왼쪽·오른쪽 선이 서로 겹치거나 X자로 엇갈리면 버리고, 한두 프레임 놓쳐도 잠시 그 자리를 유지해 선이 흔들리지 않게 합니다.</li>
+</ol>
+</main>
+<div id="statbar"><span id="stat">fps · CPU · GPU</span> <small>(추정치)</small></div>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const view=$('view'),vx=view.getContext('2d');
+const work=document.createElement('canvas'),wx=work.getContext('2d',{willReadFrequently:true});
+/* ---------- GPU path: the picture is drawn and tone-corrected by WebGL; the analysis copy
+   is scaled down on the GPU too, so only a small 320px image is read back ---------- */
+const glc=$('gl');
+const G=(()=>{try{
+  const gl=glc.getContext('webgl',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance'});if(!gl)return null;
+  const sh=(t,c)=>{const o=gl.createShader(t);gl.shaderSource(o,c);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o};
+  const pr=gl.createProgram();
+  gl.attachShader(pr,sh(gl.VERTEX_SHADER,'attribute vec2 p;uniform float fy;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,.5-fy*p.y*.5);gl_Position=vec4(p,0.,1.);}'));
+  gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,`precision mediump float;varying vec2 uv;uniform sampler2D t;uniform vec3 tone;uniform vec2 bc;uniform float mode;
+void main(){vec3 c=texture2D(t,uv).rgb;
+ if(mode>.5){vec3 v=clamp((c*255.-tone.x)/(tone.y-tone.x),0.,1.);vec3 w=v*v*v;c=pow(max(v,vec3(1e-4)),vec3(tone.z))*(1.-w)+v*w;}
+ else if(mode>-.5){c=(c*bc.x-.5)*bc.y+.5;}
+ gl_FragColor=vec4(clamp(c,0.,1.),1.);}`));
+  gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))return null;gl.useProgram(pr);
+  const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  const ap=gl.getAttribLocation(pr,'p');gl.enableVertexAttribArray(ap);gl.vertexAttribPointer(ap,2,gl.FLOAT,false,0,0);
+  const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+  for(const [k,v] of [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+  const u=n=>gl.getUniformLocation(pr,n),U={fy:u('fy'),tone:u('tone'),bc:u('bc'),mode:u('mode')};
+  const ft=gl.createTexture(),fb=gl.createFramebuffer();let fw=0,fh=0;
+  return{
+    upload(s){gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,s)},
+    draw(mode,w,h,toFb){gl.bindFramebuffer(gl.FRAMEBUFFER,toFb?fb:null);gl.viewport(0,0,w,h);
+      gl.uniform1f(U.fy,toFb?-1:1);gl.uniform1f(U.mode,mode);gl.uniform3f(U.tone,tLo,Math.max(tHi,tLo+1),tG);gl.uniform2f(U.bc,+$('sBri').value,+$('sCon').value);
+      gl.bindTexture(gl.TEXTURE_2D,tex);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)},
+    read(mode,w,h,out){
+      if(w!==fw||h!==fh){fw=w;fh=h;gl.bindTexture(gl.TEXTURE_2D,ft);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,ft,0)}
+      this.draw(mode,w,h,true);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,out);gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
+  }}catch(e){return null}})();
+if(!G)glc.hidden=true;
+let PIX=new Uint8Array(4);
+const demo=document.createElement('canvas');demo.width=640;demo.height=360;const dx=demo.getContext('2d');
+const video=document.createElement('video');video.playsInline=true;video.muted=true;video.loop=true;video.setAttribute('playsinline','');
+let W=320,H=180,src=null,img=null,paused=false,t0=performance.now(),actx=null,lastBeep=0,laneW=0;
+let L=null,R=null;
+const ROI_DEF={p:[0.49,0.61],l:[0.52,0.95]}; /* upright phone: road is a thin middle band; sideways: lower half */
+const msg=t=>$('msg').textContent=t;
+
+/* display size: device pixels, but at most 2x (a 3x screen just costs time) */
+function fitView(){const cw=Math.min(view.clientWidth||640,900)*Math.min(devicePixelRatio||1,2);
+  view.width=glc.width=Math.round(cw);view.height=glc.height=Math.round(cw*H/W)}
+function sizeFor(w,h){
+  W=320;H=Math.max(120,Math.min(600,Math.round(320*h/w)));
+  work.width=W;work.height=H;
+  fitView();
+  L=R=null;laneW=0;offS=null;autoB=null;prevV=null;RB=0;
+  loadRoi();
+}
+
+/* ---------- virtual road ---------- */
+function drawDemo(t){
+  const w=640,h=360,hy=h*0.5;
+  const g=dx.createLinearGradient(0,0,0,hy);g.addColorStop(0,'#3b5d8a');g.addColorStop(1,'#c9a37a');
+  dx.fillStyle=g;dx.fillRect(0,0,w,hy);
+  dx.fillStyle='#3f5a32';dx.fillRect(0,hy,w,h-hy);
+  const drift=Math.sin(t*0.3)*0.3,curve=Math.sin(t*0.17)*0.9;
+  for(let y=Math.ceil(hy)+1;y<h;y++){
+    const z=(y-hy)/(h-hy),lw=z*w*0.62;
+    const c=w/2+curve*(1-z)**2*w*0.35-drift*lw;
+    dx.fillStyle='#4a4c50';dx.fillRect(c-lw*1.6,y,lw*3.2,1);
+    const s=Math.max(1,z*9);
+    dx.fillStyle='#f4d03f';dx.fillRect(c-lw/2-s/2,y,s,1);
+    if(((1/z)*3+t*6)%2<1){dx.fillStyle='#f5f5f5';dx.fillRect(c+lw/2-s/2,y,s,1)}
+    dx.fillStyle='#eee';dx.fillRect(c+lw*1.5-s/2,y,s,1);
+  }
+}
+
+/* ---------- detection ---------- */
+const DEG=Math.PI/180;
+function table(a,b){const c=[],s=[],th=[];for(let d=a;d<=b;d+=1.5){th.push(d*DEG);c.push(Math.cos(d*DEG));s.push(Math.sin(d*DEG))}return{c,s,th}}
+/* angle of the line's normal: 0 = upright line, 90 = flat line. A left line leans right going up (6..75),
+   a right line leans left (105..174). Upright lines (poles, walls, reflections in the windscreen) and flat lines
+   (dashboard edges) are not taken as lanes; the straight guess uses the near part of the band, where lanes lean most */
+const TL=table(6,75),TR=table(105,174);
+function hough(px,py,n,T,minV,yb,mid,sd){
+  const D=Math.ceil(Math.hypot(W,H)),span=2*D+1,K=T.th.length,acc=new Uint16Array(K*span);
+  let best=0;
+  for(let i=0;i<n;i++){const x=px[i],y=py[i];
+    for(let k=0;k<K;k++){const v=++acc[k*span+Math.round(x*T.c[k]+y*T.s[k])+D];if(v>best)best=v}}
+  if(best<minV)return [];
+  /* strong peaks on this side of the lane middle, best first: mostly by strength, with a mild preference for the
+     one nearer the middle (the own lane, not the next one) */
+  const lim=Math.max(minV,best*0.35),out=[];
+  for(let k=0;k<K;k++)for(let r=1;r<span-1;r++){const j=k*span+r,v=acc[j];
+    if(v<lim||v<acc[j-1]||v<acc[j+1]||(k>0&&v<acc[j-span])||(k<K-1&&v<acc[j+span]))continue;
+    const l={r:r-D,t:T.th[k],v},xb=xAt(l,yb),dd=(xb-mid)*sd;if(dd<=0)continue;l.sc=v*(1-0.8*Math.min(1,dd/(W*0.5)));out.push(l)}
+  return out.sort((a,b)=>b.sc-a.sc).slice(0,4);
+}
+const xAt=(l,y)=>(l.r-y*Math.sin(l.t))/Math.cos(l.t);
+/* a lane is kept as a curve x = c + b*s + a*s^2, s = (H-y)/H. The scale is the whole picture, so moving the
+   analysis band does not change the numbers */
+const xC=(c,y)=>{const s=(H-y)/H;return c[0]+c[1]*s+c[2]*s*s};
+function thru3(y,x){ /* the curve through three points */
+  const s=y.map(v=>(H-v)/H),M=s.map(v=>[1,v,v*v]);return solve3(M,x)}
+function lineCv(l){const y1=RB,y2=RT,x1=xAt(l,y1),x2=xAt(l,y2),s1=(H-y1)/H,s2=(H-y2)/H,b=(x2-x1)/(s2-s1);return[x1-b*s1,b,0]}
+let PX=new Float32Array(1),PY=new Float32Array(1),QX=new Float32Array(1),QY=new Float32Array(1),MD=new Float32Array(1),SM=null,LX=new Float32Array(1),LY=new Float32Array(1),dbg=[];
+
+/* ---------- analysis band (region of interest) ----------
+   RT = horizon row, RB = last row above the hood/dashboard. Both come from the sliders (saved separately
+   for upright and sideways phones); with auto on, rows at the bottom that stay still while driving
+   (dashboard, hood, windscreen reflections) are cut off as well */
+let RT=0,RB=0,autoB=null,rowMot=null,prevV=null,motN=0;
+function roi(){
+  const t=Math.round(H*+$('rTop').value);let b=Math.round(H*+$('rBot').value);
+  if($('cAutoB').checked&&autoB!==null)b=Math.min(b,autoB);
+  RT=Math.max(1,t);RB=Math.min(H-2,Math.max(b,RT+Math.round(H*0.06)));
+}
+function hoodScan(v){
+  const n=W*H;
+  if(!prevV||prevV.length!==n){prevV=new Float32Array(n);prevV.set(v);rowMot=new Float32Array(H);motN=0;return}
+  const m=new Float32Array(H),cols=Math.floor((W-2)/4);
+  for(let y=0;y<H;y++){let s=0;for(let i=y*W+2,e=i+cols*4;i<e;i+=4)if(Math.abs(v[i]-prevV[i])>10)s++;m[y]=s/cols} /* share of pixels that changed */
+  prevV.set(v);
+  const t=Math.round(H*+$('rTop').value),below=Array.from(m.subarray(t,H)).sort((a,b)=>a-b);
+  if((below[Math.floor(below.length*0.9)]||0)<0.03)return; /* standing still: keep what was learnt while moving */
+  for(let y=0;y<H;y++)rowMot[y]=motN?rowMot[y]*0.92+m[y]*0.08:m[y];
+  if(++motN<20)return;
+  const sm=y=>(rowMot[y-2]+rowMot[y-1]+rowMot[y]+rowMot[y+1]+rowMot[y+2])/5;
+  const ref=Array.from(rowMot.subarray(t,H)).sort((a,b)=>a-b)[Math.floor((H-t)*0.8)];
+  let c=null;for(let y=H-3;y>t+H*0.06;y--){if(sm(y)>ref*0.3){c=y;break}}
+  if(c===null)return;
+  c=Math.min(H-2,c+1);autoB=autoB===null?c:Math.round(autoB*0.85+c*0.15);
+}
+
+function imgFilter(){if($('cAuto').checked)return 'none';const b=+$('sBri').value,c=+$('sCon').value;return b===1&&c===1?'none':'brightness('+b+') contrast('+c+')'}
+/* middle of the tracked lane at row y (points left of it belong to the left line) */
+function midAt(y){const l=live(L),r=live(R);
+  const m=l&&r?(xC(l.cv,y)+xC(r.cv,y))/2:l&&laneW?xC(l.cv,y)+laneW*(y-RT)/(RB-RT)/2:r&&laneW?xC(r.cv,y)-laneW*(y-RT)/(RB-RT)/2:W/2;
+  return Math.max(W*0.2,Math.min(W*0.8,m))}
+/* a left/right pair must be one lane: never touching or crossing in the lower 3/4 of the band (they may meet in
+   the top quarter if the horizon is set a little high), wider at the bottom than further up, a sensible width */
+function pairOK(a,b){let wt=0,wb=0;
+  for(let k=2;k<=8;k++){const y=RT+(RB-RT)*k/8,w=xC(b,y)-xC(a,y);if(w<1+W*0.04*k/8)return false;if(k===2)wt=w;if(k===8)wb=w}
+  return wb>W*0.2&&wb<W*1.9&&wb>wt*1.15}
+/* a single line must lean toward the middle going up: over the whole band (slight slack for curves) and clearly so
+   in the near part (an upright edge, e.g. a reflection in the windscreen, is not a lane) */
+const leanOK=(c,sd)=>{const ym=RB-(RB-RT)*0.6;return(xC(c,RT)-xC(c,RB))*sd<W*0.04&&(xC(c,ym)-xC(c,RB))*sd<-(RB-ym)*0.08};
+function detect(d){
+  roi();
+  const top=RT,bot=RB,v=new Float32Array(W*H);
+  for(let i=0,p=0;i<W*H;i++,p+=4){const r=d[p],g=d[p+1],b=d[p+2];v[i]=0.3*r+0.59*g+0.11*b+Math.max(0,(r+g)/2-b-15)*0.8} /* brightness, plus a boost for yellow paint (yellow on grey asphalt is barely brighter) */
+  if(src==='video'||src==='demo')hoodScan(v);
+  const sens=+$('sSens').value,th=150-sens*12;
+  { /* auto contrast: stretch the band's 2nd..98th percentile to full range, so washed-out frames still show the paint */
+    const hist=new Uint32Array(256);let n=0;for(let i=top*W;i<(bot+2)*W;i+=3){hist[Math.min(255,Math.max(0,v[i]|0))]++;n++}
+    let lo=0,hi=255,acc=0;for(;lo<255&&(acc+=hist[lo])<n*0.02;lo++);acc=0;for(;hi>0&&(acc+=hist[hi])<n*0.02;hi--);
+    if(hi-lo>8&&hi-lo<200){const k=255/(hi-lo);for(let i=(top-1)*W;i<(bot+2)*W;i++)v[i]=(v[i]-lo)*k}}
+  if(PX.length<W*H){PX=new Float32Array(W*H);PY=new Float32Array(W*H);QX=new Float32Array(W*H);QY=new Float32Array(W*H);MD=new Float32Array(W*H);LX=new Float32Array(W*H);LY=new Float32Array(W*H)}
+  /* 1) paint only: a lane marking is a narrow BRIGHT stripe, i.e. a dark-to-bright edge followed within a
+        few pixels by a bright-to-dark edge. Steps (table edges, object outlines) and dark lines
+        (marble veins, cracks) don't pass. One point per stripe, at its centre. Only rows inside the band. */
+  let na=0,nl=0,nr=0;dbg=[];const span=bot-top;
+  /* the edge threshold also rises with the picture's own grain (asphalt texture, sensor noise): at least 4x the typical edge */
+  let eth=th*0.6;{const hg=new Uint32Array(256);let n=0;
+    for(let y=top;y<=bot;y+=2)for(let i=y*W+2,e=y*W+W-2;i<e;i+=3){hg[Math.min(255,Math.abs(v[i+1]-v[i-1])*2|0)]++;n++}
+    let a=0,m=0;for(;m<255&&(a+=hg[m])<n/2;m++);eth=Math.max(eth,m*4)}
+  if(!SM||SM.length!==W*H)SM=new Uint8Array(W*H);else SM.fill(0,top*W,(bot+2)*W);
+  for(let y=top;y<=bot;y++){
+    const f=(y-top)/span,half=W*(0.12+0.75*f),maxw=3+W*0.07*f,mid=midAt(y);
+    const x0=Math.max(1,Math.floor(mid-half)),x1=Math.min(W-2,Math.ceil(mid+half));
+    let rise=-1,rv=0;
+    for(let x=x0;x<=x1;x++){const i=y*W+x;
+      const gx=v[i-W+1]+2*v[i+1]+v[i+W+1]-v[i-W-1]-2*v[i-1]-v[i+W-1];
+      if(rise>=0&&x-rise>maxw)rise=-1;
+      if(gx>=eth){if(rise<0||(gx>rv&&x-rise<=2)){rise=x;rv=gx}}
+      else if(gx<=-eth&&rise>=0&&x>rise){
+        const cx=(rise+x)/2;rise=-1;
+        PX[na]=cx;PY[na]=y;MD[na++]=mid;SM[y*W+(cx|0)]=1;
+      }
+    }
+  }
+  /* painted lines are continuous from row to row; grain is not: keep a point only if the row above or below
+     has a stripe within 3 px */
+  {let k=0;for(let i=0;i<na;i++){const x=PX[i]|0,y=PY[i];let ok=false;
+    for(const yy of[y-1,y+1]){if(yy<top||yy>bot)continue;const b=yy*W;for(let dx=-3;dx<=3&&!ok;dx++){const xx=x+dx;if(xx>=0&&xx<W&&SM[b+xx])ok=true}}
+    if(ok){PX[k]=PX[i];PY[k]=y;MD[k++]=MD[i];if(dbg.length<4000)dbg.push(x,y)}}na=k}
+  /* left candidates: points left of the lane middle (a little past it further up, where curving lines cross it) */
+  /* the straight first guess uses only the nearer 60% of the band, where lines are straightest; the curve fit
+     below then follows the line up to the horizon */
+  const yh=top+span*0.4;
+  for(let i=0;i<na;i++){const x=PX[i],y=PY[i];if(y<yh)continue;const o=W*0.15*(1-(y-top)/span)**2;
+    if(x<MD[i]+o){LX[nl]=x;LY[nl++]=y}if(x>MD[i]-o){QX[nr]=x;QY[nr++]=y}}
+  const minV=Math.max(5,span*0.6*0.15),mb=midAt(bot);
+    const cL=nl?hough(LX,LY,nl,TL,minV,bot,mb,-1):[],cR=nr?hough(QX,QY,nr,TR,minV,bot,mb,1):[];
+  /* 2) each side: the first candidate that, as a curve (fitted from the straight line to nearby paint points in
+        tighter and tighter bands), is followed by paint along most of the band and leans toward the middle */
+  const ax=PX.subarray(0,na),ay=PY.subarray(0,na);
+  /* (with no line tracked on this side yet but one on the other, a candidate must make a lane of the usual width with it;
+     a weaker candidate must also sit close to this side's tracked line. So a failed frame never hands the line to
+     the next lane over) */
+  const pick=(cs,sd,ot,tr,oth)=>{for(const [i,l] of cs.entries()){const xb=xAt(l,bot);if(sd<0?xb<-W*0.6:xb>W*1.6)continue;
+    if(!live(tr)&&laneW&&oth&&Math.abs(Math.abs(xC(oth.cv,bot)-xb)-laneW)>laneW*0.25)continue;
+    if(i){if(tr){if(Math.abs(xb-xC(tr.cv,bot))>W*0.08)continue}else if(laneW&&!oth)continue}
+    const m=lineCv(l),c=fitCurve(m,ax,ay,ot,sd),cv=c||m;if(along(cv,ax,ay)&&leanOK(cv,sd))return{l,m,c}}return null};
+  let pl=pick(cL,-1,cR[0]?lineCv(cR[0]):live(R)?.cv,L,live(R)),pr=pick(cR,1,pl?pl.m:live(L)?.cv,R,live(L));
+  let l=pl?.l||null,r=pr?.l||null;
+  /* 3) a left/right pair meets (vanishing point) near or above the horizon, not inside the band */
+  if(l&&r){const yv=(l.r*Math.cos(r.t)-r.r*Math.cos(l.t))/Math.sin(l.t-r.t),xv=xAt(l,yv);
+    if(!(yv<top+span*0.25&&yv>top-H*1.5&&xv>-W*0.3&&xv<W*1.3)){l=r=pl=pr=null}}
+  let ml=pl?pl.c||pl.m:null,mr=pr?pr.c||pr.m:null,cl=pl?.c||null,cr=pr?.c||null;
+  /* both sides of a lane bend together: share the bend, weighted by how many points support each; when they
+     disagree in direction, the better-supported side decides */
+  if(ml&&mr&&cl&&cr){const a1=cl[2],a2=cr[2],n1=cl.n,n2=cr.n,k=((bot-top)/H)**2;
+    const m=a1*a2<0&&Math.abs(a1-a2)*k>W*0.08?(n1>=n2?a1:a2):(a1*n1+a2*n2)/(n1+n2);ml=bend(ml,m);mr=bend(mr,m)}
+  else if(ml&&mr&&(cl||cr)){const m=(cl||cr)[2];ml=bend(ml,m);mr=bend(mr,m)}
+  if(ml&&!leanOK(ml,-1))ml=null;if(mr&&!leanOK(mr,1))mr=null;
+  /* 4) no X: a pair that touches or crosses is dropped; a lone new line must also fit the other tracked line */
+  if(ml&&mr&&!pairOK(ml,mr)){
+    const el=live(L)?dCv(L.cv,ml):1e9,er=live(R)?dCv(R.cv,mr):1e9;
+    if(el<W*0.06&&er>el)mr=null;else if(er<W*0.06&&el>er)ml=null;
+    else{const nl_=cl?.n||0,nr_=cr?.n||0;if(nl_>nr_*1.5)mr=null;else if(nr_>nl_*1.5)ml=null;else ml=mr=null}}
+  if(ml&&!mr&&live(R)&&!pairOK(ml,R.cv))ml=null;
+  if(mr&&!ml&&live(L)&&!pairOK(L.cv,mr))mr=null;
+  L=follow(L,ml);R=follow(R,mr);
+  if(L?.on&&R?.on&&!pairOK(L.cv,R.cv)){if(L.miss>R.miss||(L.miss===R.miss&&L.hits<R.hits))L=null;else R=null}
+}
+/* keep the bottom of a curve where it is and give it the shared bend a (keeps x at the band's bottom row) */
+function bend(c,a){const s=(H-RB)/H,s2=(H-RT)/H,x1=xC(c,RB),x2=xC(c,RT),b=((x2-a*s2*s2)-(x1-a*s*s))/(s2-s);return[x1-a*s*s-b*s,b,a]}
+function fitCurve(c0,X,Y,ot,sd){
+  const span=RB-RT;
+  /* a point belongs to this side only if it lies on this side of the middle between the two lines */
+  const side=ot?(x,y)=>(x-(xC(c0,y)+xC(ot,y))/2)*sd>0:()=>true;
+  let cv=c0,ok=false;
+  for(const band of[[8,30],[5,14],[3,7]]){
+    const S=[0,0,0,0,0],T=[0,0,0],bins=new Uint8Array(6);let n=0;
+    for(let i=0;i<X.length;i++){const y=Y[i];if(y<RT||y>RB)continue;const u=(RB-y)/span;
+      if(Math.abs(X[i]-xC(cv,y))>(band[0]+band[1]*u)*Math.max(0.4,span/(H*0.45))+1.5||!side(X[i],y))continue;
+      const s=(H-y)/H;let p=1;for(let k=0;k<5;k++){S[k]+=p;p*=s}T[0]+=X[i];T[1]+=X[i]*s;T[2]+=X[i]*s*s;n++;bins[Math.min(5,u*6|0)]=1}
+    /* anchor at the bottom so the curve starts where the straight line is */
+    const sb=(H-RB)/H,xb=xC(c0,RB),wa=Math.max(3,n*0.15);let p=1;for(let k=0;k<5;k++){S[k]+=wa*p;p*=sb}T[0]+=wa*xb;T[1]+=wa*xb*sb;T[2]+=wa*xb*sb*sb;
+    let k=0;for(const b of bins)k+=b;
+    if(n<10||k<4)break;
+    const sol=solve3([[S[0],S[1],S[2]],[S[1],S[2],S[3]],[S[2],S[3],S[4]]],T);if(!sol)break;
+    cv=sol;cv.n=n*k;ok=true;
+  }
+  if(!ok)return null;
+  /* reject wild bends: the far end may not move more than ~35% of the width away from the straight line
+     (less in a short band, where a bend can't be measured well) */
+  if(Math.abs(xC(cv,RT)-xC(c0,RT))>W*0.35*Math.min(1,span/(H*0.4)))return null;
+  return cv;
+}
+function solve3(A,b){const m=A.map((r,i)=>[...r,b[i]]);
+  for(let i=0;i<3;i++){let p=i;for(let j=i+1;j<3;j++)if(Math.abs(m[j][i])>Math.abs(m[p][i]))p=j;[m[i],m[p]]=[m[p],m[i]];
+    if(Math.abs(m[i][i])<1e-12)return null;for(let j=0;j<3;j++)if(j!==i){const f=m[j][i]/m[i][i];for(let k=i;k<4;k++)m[j][k]-=f*m[i][k]}}
+  return [m[0][3]/m[0][0],m[1][3]/m[1][1],m[2][3]/m[2][2]]}
+/* supporting points must be spread along the band: at least 4 of 8 height bands */
+function along(cv,X,Y){
+  const bins=new Uint8Array(8);
+  for(let i=0;i<X.length;i++){const y=Y[i],f=(y-RT)/(RB-RT);
+    if(Math.abs(X[i]-xC(cv,y))<2.5+3*(1-f))bins[Math.min(7,Math.max(0,f*8|0))]=1}
+  let k=0;for(const b of bins)k+=b;return k>=4;
+}
+/* 5) steadiness:
+   - a line is shown after 4 matching frames and then stays shown through short dropouts (held ~1.7 s, fading);
+   - each new measurement goes through a median of the last 5 (one bad frame can't move it) and then
+     a moving average;
+   - a sudden jump is believed only after 3 frames agree on the new place;
+   - on screen the line glides toward that value and ignores sub-pixel wobble (see render) */
+const SHOW=4,HOLD=25;
+const live=ln=>ln&&ln.on&&ln.miss<=HOLD?ln:null;
+const med=a=>{const s=[...a].sort((x,y)=>x-y);return s[s.length>>1]};
+/* how far a line moved near the car (the far end may swing quickly in curves) */
+function dNear(a,b){const ym=RB-(RB-RT)*0.4;return Math.max(Math.abs(xC(a,RB)-xC(b,RB)),Math.abs(xC(a,ym)-xC(b,ym)))}
+function dCv(a,b){return Math.max(Math.abs(xC(a,RB)-xC(b,RB)),Math.abs(xC(a,(RB+RT)/2)-xC(b,(RB+RT)/2)),Math.abs(xC(a,RT)-xC(b,RT)))}
+function follow(p,m){
+  if(m){
+    if(!p||p.miss>HOLD)return{cv:m,buf:[m],hits:1,miss:0,on:false,alt:null,altN:0};
+    if(dNear(p.cv,m)>W*0.1){
+      if(p.alt&&dNear(p.alt,m)<W*0.05){p.altN++;p.alt=m}else{p.alt=m;p.altN=1}
+      if(p.altN>=3)return{cv:m,buf:[m],hits:p.on?SHOW:1,miss:0,on:p.on,alt:null,altN:0,d:p.d};
+      p.miss++;return p}
+    p.alt=null;p.altN=0;p.buf.push(m);if(p.buf.length>5)p.buf.shift();
+    const ys=[RB,(RB+RT)/2,RT],t=thru3(ys,ys.map(y=>med(p.buf.map(c=>xC(c,y)))))||m;
+    p.cv=p.cv.map((v,i)=>v*0.65+t[i]*0.35);p.hits=Math.min(p.hits+1,30);p.miss=0;if(p.hits>=SHOW)p.on=true;return p}
+  if(p){p.miss++;p.alt=null;p.altN=0;return p.miss>HOLD?null:p}
+  return null;
+}
+
+/* ---------- guidance ---------- */
+function beep(){if(!actx||!$('cBeep').checked)return;const n=performance.now();if(n-lastBeep<700)return;lastBeep=n;
+  const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=880;g.gain.value=0.15;o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+0.18)}
+let offS=null;
+function guide(){
+  const G=$('guide');let off=null,txt='차선 찾는 중',sub='밝게 보이는 분석 띠를 도로 위에 맞춰 주세요 (설정의 지평선·아래쪽)';
+  const l=live(L),r=live(R);
+  if(l&&r){const xl=xC(l.cv,RB),xr=xC(r.cv,RB);if(xr-xl>W*0.2){laneW=laneW?laneW*0.9+(xr-xl)*0.1:xr-xl;off=(W/2-(xl+xr)/2)/(xr-xl)}}
+  else if(l&&laneW){off=(W/2-(xC(l.cv,RB)+laneW/2))/laneW;sub='왼쪽 차선만 보임'}
+  else if(r&&laneW){off=(W/2-(xC(r.cv,RB)-laneW/2))/laneW;sub='오른쪽 차선만 보임'}
+  offS=off===null?null:offS===null?off:offS*0.8+off*0.2;off=offS;
+  G.classList.remove('flash');G.style.color='';
+  if(off!==null){
+    const a=Math.abs(off),side=off>0?'왼쪽':'오른쪽';
+    if(a<0.08){txt='중앙 유지 중';G.style.color='var(--ok)'}
+    else if(a<0.2)txt=side+'으로 살짝';
+    else if(a<0.32){txt=side+'으로 이동';G.style.color='var(--acc)'}
+    else{txt='차선 이탈 주의';G.classList.add('flash');beep()}
+    if(l&&r)sub='중앙에서 '+(off>0?'오른쪽':'왼쪽')+'으로 '+Math.round(a*100)+'% 치우침';
+    $('pct').textContent=(off>0?'→ ':'← ')+Math.round(a*100)+'%';
+    $('dot').style.left=Math.max(2,Math.min(98,50+off*120))+'%';
+  }else{$('pct').textContent='–';$('dot').style.left='50%'}
+  G.textContent=txt;$('sub').textContent=sub;
+}
+
+/* ---------- render ---------- */
+let lastRender=0;
+function render(source){
+  if(G)vx.clearRect(0,0,view.width,view.height);
+  else{vx.filter=imgFilter();vx.drawImage(source,0,0,view.width,view.height);vx.filter='none'}
+  if(!RB)roi();
+  const s=view.width/W,now=performance.now(),dt=Math.min(200,now-(lastRender||now));lastRender=now;
+  vx.save();vx.scale(s,s);
+  /* the analysis band: everything outside it is dimmed, so it is easy to set it on the road */
+  vx.fillStyle='rgba(0,0,0,.38)';vx.fillRect(0,0,W,RT);vx.fillRect(0,RB,W,H-RB);
+  vx.lineWidth=1/s*2;vx.setLineDash([4,4]);
+  vx.strokeStyle='#ffffff70';vx.beginPath();vx.moveTo(0,RT);vx.lineTo(W,RT);vx.stroke();
+  const cut=$('cAutoB').checked&&autoB!==null&&autoB<Math.round(H*+$('rBot').value);
+  vx.strokeStyle=cut?'#ff9f43b0':'#ffffff70';vx.beginPath();vx.moveTo(0,RB);vx.lineTo(W,RB);vx.stroke();vx.setLineDash([]);
+  vx.font='600 '+Math.max(7,9*W/320)+'px "Noto Sans KR",sans-serif';vx.textAlign='left';vx.fillStyle='rgba(255,255,255,.75)';
+  vx.fillText('지평선',3,RT-3);vx.fillText(cut?'아래쪽 (자동: 보닛·대시보드 제외)':'아래쪽',3,RB+10);
+  if($('cDbg').checked){vx.fillStyle='#00e5ff';for(let i=0;i<dbg.length;i+=2)vx.fillRect(dbg[i],dbg[i+1],1,1)}
+  /* on screen each line glides toward its tracked value (about 0.1 s) and ignores wobble under ~0.7 px */
+  const k=1-Math.exp(-dt/100);
+  for(const ln of[L,R])if(ln){if(!ln.d)ln.d=ln.cv.slice();else if(dCv(ln.d,ln.cv)>0.7)ln.d=ln.d.map((v,i)=>v+(ln.cv[i]-v)*k)}
+  let A=live(L),B=live(R);
+  if(!(A&&B)&&!laneW)A=B=null; /* a lone line is trusted only after a full lane (both sides) was seen */
+  let yt=RT+(RB-RT)*0.04;const xc=(ln,y)=>xC(ln.d,y),ys=[];
+  if(A&&B)for(let j=0;j<=32;j++){const y=RB-(RB-yt)*j/32;if(xc(B,y)-xc(A,y)<W*0.015){yt=y+(RB-yt)/32;break}} /* stop where the two lines meet */for(let j=0;j<=16;j++)ys.push(RB-(RB-yt)*j/16);
+  const path=ln=>{vx.beginPath();ys.forEach((y,j)=>j?vx.lineTo(xc(ln,y),y):vx.moveTo(xc(ln,y),y))};
+  const seg=(ln,w,c,dash)=>{vx.setLineDash(dash||[]);vx.strokeStyle='rgba(0,0,0,.55)';vx.lineWidth=w+2.5;path(ln);vx.stroke();
+    vx.strokeStyle=c;vx.lineWidth=w;path(ln);vx.stroke();vx.setLineDash([])};
+  vx.lineCap='round';
+  if(A&&B){vx.fillStyle='rgba(61,220,132,.30)';vx.beginPath();ys.forEach((y,j)=>j?vx.lineTo(xc(A,y),y):vx.moveTo(xc(A,y),y));[...ys].reverse().forEach(y=>vx.lineTo(xc(B,y),y));vx.fill()}
+  for(const [ln,ok] of[[L,A],[R,B]]){
+    if(ok){vx.globalAlpha=ok.miss>8?Math.max(0.35,1-(ok.miss-8)/(HOLD-8)):1;seg(ok,ok.miss?3.5:5,ok.miss?'#ffd84d':'#ffcc1a');vx.globalAlpha=1}
+    else if(ln&&!ln.on&&ln.miss<=8)seg(ln,2,'rgba(255,204,26,.75)',[5,4])}
+  if(A&&B){vx.strokeStyle='#fff';vx.lineWidth=2;vx.setLineDash([6,5]);vx.beginPath();ys.forEach((y,j)=>{const x=(xc(A,y)+xc(B,y))/2;j?vx.lineTo(x,y):vx.moveTo(x,y)});vx.stroke();vx.setLineDash([])}
+  if(!A&&!B&&src){vx.font='700 12px "Noto Sans KR",sans-serif';vx.textAlign='center';vx.fillStyle='rgba(0,0,0,.5)';vx.fillRect(W/2-46,RT+4,92,18);vx.fillStyle='#ffcc1a';vx.fillText('차선 찾는 중',W/2,RT+17)}
+  vx.fillStyle='#ff4d3d';vx.beginPath();vx.moveTo(W/2,RB-12);vx.lineTo(W/2-6,RB);vx.lineTo(W/2+6,RB);vx.fill();
+  vx.restore();
+}
+
+/* work only when there is a new picture (camera/video frames via requestVideoFrameCallback),
+   at most ~30 times a second for the display and ~15 times a second for lane analysis */
+let newVF=true,lastDraw=0,lastLane=0,aeTone=false;
+const hasVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
+function onVF(){newVF=true;video.requestVideoFrameCallback(onVF)}
+if(hasVFC)video.requestVideoFrameCallback(onVF);
+/* status bar: browsers cannot read real CPU/GPU %, so these are estimates:
+   CPU = share of time spent in this page's per-frame work, GPU = share spent waiting for the person/animal detector (WebGL) */
+const perf={frames:0,cpu:0,gpu:0,inf:0,t:performance.now()};
+setInterval(()=>{const n=performance.now(),dt=n-perf.t;
+  const fps=perf.frames*1000/dt,cpu=Math.min(100,perf.cpu/dt*100),gpu=Math.min(100,perf.gpu/dt*100);
+  let be='';try{be=window.tf?tf.getBackend():''}catch(e){}
+  const mem=performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576)+'MB':'';
+  $('stat').innerHTML='<b>'+Math.round(fps)+'</b> fps · CPU 약 <b>'+Math.round(cpu)+'%</b> · GPU 약 <b>'+(model?Math.round(gpu)+'%':'–')+'</b>'+(model?' ('+Math.round(perf.inf)+'ms'+(be?', '+be:'')+')':'')+(mem?' · 메모리 '+mem:'');
+  perf.frames=0;perf.cpu=0;perf.gpu=0;perf.t=n;
+},1000);
+function frame(now){
+  requestAnimationFrame(frame);
+  if(paused)return;
+  let source=null;
+  if(src==='demo'){if(now-lastDraw<33)return;drawDemo((now-t0)/1000);source=demo}
+  else if(src==='video'){if(video.readyState<2)return;if(hasVFC?!newVF:now-lastDraw<33)return;newVF=false;source=video}
+  else if(src==='img'){if(now-lastDraw<66)return;source=img}
+  if(!source)return;
+  lastDraw=now;const c0=performance.now();
+  const auto=$('cAuto').checked&&src!=='demo',lane=now-lastLane>=60;
+  if(G){
+    G.upload(source);
+    if(lane){if(PIX.length!==W*H*4)PIX=new Uint8Array(W*H*4);G.read(auto?-1:0,W,H,PIX)}
+    G.draw(auto&&aeTone?1:auto?-1:0,glc.width,glc.height,false);
+  }else if(lane){wx.filter=imgFilter();wx.drawImage(source,0,0,W,H);wx.filter='none';PIX=wx.getImageData(0,0,W,H).data}
+  if(lane){lastLane=now;autoExposure(PIX,now);detect(PIX)}
+  render(source);runDet(source,now);drawObjs(now);guide();
+  perf.frames++;perf.cpu+=performance.now()-c0;
+  if(objs.length){const n=[...new Set(objs.map(o=>o.n))].join(', ');$('sub').textContent='주의: '+n+' 감지됨';$('sub').style.color='#ff4d3d'}else $('sub').style.color='';
+}
+
+function audioOn(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume()}catch(e){}}
+let camTrack=null;
+async function focusCont(){try{const c=camTrack?.getCapabilities?.()||{};if((c.focusMode||[]).includes('continuous'))await camTrack.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}}
+view.addEventListener('click',async e=>{
+  if(!camTrack||src!=='video')return;const c=camTrack.getCapabilities?.()||{},r=view.getBoundingClientRect(),k=Math.min(r.width/view.width,r.height/view.height),cw=view.width*k,ch=view.height*k,pt={x:Math.max(0,Math.min(1,(e.clientX-r.left-(r.width-cw)/2)/cw)),y:Math.max(0,Math.min(1,(e.clientY-r.top-(r.height-ch)/2)/ch))};
+  try{if((c.focusMode||[]).includes('single-shot'))await camTrack.applyConstraints({advanced:[{focusMode:'single-shot',pointsOfInterest:[pt]}]});else await camTrack.applyConstraints({advanced:[{pointsOfInterest:[pt]}]});msg('초점 다시 맞추는 중…')}catch(er){}
+  setTimeout(focusCont,1500);
+});
+function stopCam(){const s=video.srcObject;if(s){s.getTracks().forEach(t=>t.stop());video.srcObject=null;camTrack=null}}
+
+async function openCam(id){
+  const v={width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}};
+  if(id)v.deviceId={exact:id};else v.facingMode={ideal:'environment'};
+  return navigator.mediaDevices.getUserMedia({video:v,audio:false});
+}
+const hasAF=t=>{try{return (t.getCapabilities?.().focusMode||[]).includes('continuous')}catch(e){return false}};
+function isBlack(){try{const c=document.createElement('canvas');c.width=16;c.height=9;const x=c.getContext('2d');x.drawImage(video,0,0,16,9);
+  const d=x.getImageData(0,0,16,9).data;let m=0;for(let i=0;i<d.length;i+=4)m+=d[i]+d[i+1]+d[i+2];return m/(d.length/4*3)<6}catch(e){return false}}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function attach(st){camTrack=st.getVideoTracks()[0];video.removeAttribute('src');video.srcObject=st;await video.play();
+  for(let i=0;i<20&&!video.videoWidth;i++)await wait(100)}
+/* opens the phone's default rear camera (as in v1.4); a lens picked in the menu is used only if it really shows a picture */
+async function startCam(id){
+  stopCam();
+  if(id){try{await attach(await openCam(id));await wait(1200);if(!isBlack())return finishCam();msg('그 렌즈는 화면이 나오지 않아 기본 카메라로 돌아갑니다.')}catch(e){msg('그 렌즈를 열 수 없어 기본 카메라로 돌아갑니다.')}stopCam()}
+  await attach(await openCam());
+  await finishCam();
+}
+async function finishCam(){
+  await camTune();
+  await wait(1200);
+  if(isBlack()){ /* a camera setting blacked out the picture: undo it */
+    try{await camTrack.applyConstraints({advanced:[{exposureMode:'continuous',exposureCompensation:0}]})}catch(e){}
+    await wait(800);
+    if(isBlack()){stopCam();await attach(await openCam());msg('카메라 설정을 기본값으로 되돌렸어요.')}
+  }
+  sizeFor(video.videoWidth||1280,video.videoHeight||720);src='video';paused=false;
+  fillCams();
+}
+async function fillCams(){
+  try{const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'),cur=camTrack?.getSettings().deviceId,sel=$('selCam');
+    let nb=0,nf=0;sel.innerHTML='';
+    devs.forEach((d,i)=>{const front=/front|전면|user/i.test(d.label),o=document.createElement('option');o.value=d.deviceId;
+      o.textContent=(front?'전면 '+(++nf):'후면 '+(++nb))+(d.label?' · '+d.label:'');if(d.deviceId===cur)o.selected=true;sel.appendChild(o)});
+    $('camRow').hidden=false;
+    $('camNote').textContent=devs.length?(nb<2?' (이 폰은 브라우저에 후면 카메라를 '+nb+'개만 알려줘서 렌즈를 바꿀 수 없어요)':''):' (카메라 목록을 받지 못했어요)';
+  }catch(e){$('camRow').hidden=false;$('camNote').textContent=' (카메라 목록을 받지 못했어요)'}
+}
+/* camera-side settings: continuous focus/exposure/white balance and exposure compensation */
+async function camTune(){
+  if(!camTrack)return;const c=camTrack.getCapabilities?.()||{},adv={};
+  if((c.focusMode||[]).includes('continuous'))adv.focusMode='continuous';
+  if((c.exposureMode||[]).includes('continuous'))adv.exposureMode='continuous';
+  if((c.whiteBalanceMode||[]).includes('continuous'))adv.whiteBalanceMode='continuous';
+  const ev=$('sEv'),auto=$('cAuto').checked;aeReset();
+  if(c.exposureCompensation){const r=c.exposureCompensation,val=auto?0:Math.max(r.min,Math.min(r.max,+ev.value));if(val!==0||auto)adv.exposureCompensation=val;ev.disabled=auto;$('evNote').textContent=auto?' (자동)':''}
+  else{ev.disabled=true;$('evNote').textContent=auto?' (이 카메라는 노출 조절 미지원: 화면 보정만 자동)':' (이 카메라는 지원 안 함: 아래 밝기를 쓰세요)'}
+  for(const k in adv){try{await camTrack.applyConstraints({advanced:[{[k]:adv[k]}]})}catch(e){}}
+  let af=hasAF(camTrack);msg('실시간 카메라 분석 중'+(af?' · 자동 초점 켜짐':' · 이 렌즈는 자동 초점 없음: 카메라 선택을 바꿔 보세요'));
+}
+$('bCam').addEventListener('click',async()=>{
+  audioOn();startNav(); /* speed and direction start with the camera, in the same tap */
+  try{await startCam()}
+  catch(e){msg('실시간 카메라를 열 수 없어요 ('+(e.name==='NotAllowedError'?'권한 거부':e.name)+'). "동영상 촬영·선택"으로 주행 영상을 찍으면 바로 분석합니다.')}
+});
+$('selCam').addEventListener('change',e=>startCam(e.target.value).catch(er=>msg('카메라 전환 실패: '+er.name)));
+$('sEv').addEventListener('change',camTune);
+$('fVid').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f)return;audioOn();stopCam();
+  video.srcObject=null;video.src=URL.createObjectURL(f);
+  video.onloadedmetadata=()=>{sizeFor(video.videoWidth,video.videoHeight);video.play().catch(()=>{});src='video';paused=false;msg('동영상 분석 중 (반복 재생)')};
+});
+$('fImg').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f)return;const im=new Image();
+  im.onload=()=>{img=im;tracks=[];sizeFor(im.width,im.height);src='img';paused=false;msg('사진 분석 결과')};im.src=URL.createObjectURL(f);
+});
+$('bDemo').addEventListener('click',()=>{audioOn();stopCam();video.pause();sizeFor(640,360);src='demo';paused=false;msg('가상 도로 데모')});
+$('bPause').addEventListener('click',()=>{paused=!paused;$('bPause').textContent=paused?'계속':'일시정지';if(src==='video')paused?video.pause():video.play().catch(()=>{})});
+addEventListener('resize',fitView);
+
+/* ---------- auto exposure ----------
+   1) camera side: lower exposure compensation while bright areas clip (like a phone camera's highlight metering),
+      raise it again when the picture is dark and nothing clips
+   2) software side: a tone curve (black/white point + gamma) that lifts the darker parts back up */
+let tLo=0,tHi=255,tG=1,lastAE=0,aeEv=null,aeBusy=false,aeCeil=null,aeCeilT=0;
+function aeReset(){aeEv=null;aeCeil=null}
+function autoExposure(d,now){
+  if(!$('cAuto').checked||src==='demo'){aeTone=false;return}
+  if(now<lastAE+250)return;lastAE=now;
+  const hist=new Uint32Array(256);let N=0,clip=0,sum=0;
+  for(let p=0;p<d.length;p+=16){N++;const r=d[p],g=d[p+1],b=d[p+2],y=(0.3*r+0.59*g+0.11*b)|0;hist[y]++;sum+=y;if(Math.max(r,g,b)>=250)clip++}
+  clip/=N;const mean=sum/N;
+  const pct=q=>{let a=0,i=0;for(;i<255&&(a+=hist[i])<N*q;i++);return i};
+  /* camera exposure (live camera only, where the browser exposes it) */
+  const c=camTrack&&src==='video'&&video.srcObject?camTrack.getCapabilities?.()||{}:{},rg=c.exposureCompensation;
+  if(rg&&rg.max>rg.min&&!aeBusy){
+    if(aeEv==null)aeEv=camTrack.getSettings?.().exposureCompensation||0;
+    if(aeCeil!=null&&now-aeCeilT>6000)aeCeil=null;
+    const st=Math.max(rg.step||0,1/3),lo=Math.max(rg.min,-3),hi=Math.min(rg.max,1);let next=aeEv;
+    if(clip>0.02){next-=clip>0.1?st*2:st;aeCeil=aeEv;aeCeilT=now}
+    else if(clip<0.004&&mean<90&&(aeCeil==null||aeEv+st<aeCeil-1e-3))next+=st;
+    next=Math.max(lo,Math.min(hi,next));
+    if(Math.abs(next-aeEv)>1e-3){aeEv=next;aeBusy=true;lastAE=now+400; /* let the sensor settle */
+      camTrack.applyConstraints({advanced:[{exposureMode:'continuous',exposureCompensation:next}]}).catch(()=>{}).finally(()=>aeBusy=false);
+      $('sEv').value=next;$('evNote').textContent=' (자동 '+(next>0?'+':'')+next.toFixed(1)+')'}
+  }
+  /* software tone curve */
+  let lo=Math.min(50,pct(0.01)),hi=Math.max(lo+80,pct(0.995));hi=Math.min(255,hi);
+  const m=Math.max(0.05,Math.min(0.95,(pct(0.5)-lo)/(hi-lo))),g=Math.max(0.7,Math.min(1.4,Math.log(0.38)/Math.log(m)));
+  const a=aeTone?0.25:1;tLo+=(lo-tLo)*a;tHi+=(hi-tHi)*a;tG+=(g-tG)*a;aeTone=true;
+}
+$('cAuto').addEventListener('change',()=>{const on=$('cAuto').checked;$('sBri').disabled=$('sCon').disabled=on;
+  if(!on){aeTone=false;try{$('sEv').value=localStorage.getItem('lane.sEv')??0}catch(e){$('sEv').value=0}}
+  aeReset();camTune()});
+
+/* ---------- people & animals ---------- */
+const KO={person:'사람',bird:'새',cat:'고양이',dog:'개',horse:'말',sheep:'양',cow:'소',elephant:'코끼리',bear:'곰',zebra:'얼룩말',giraffe:'기린'};
+let model=null,loading=false,objs=[],busy=false,lastDet=0,tracks=[],tid=0;
+const MIN_SCORE=0.6,SHOW_HITS=3,AGREE=0.75;
+function loadJS(u){return new Promise((ok,no)=>{const e=document.createElement('script');e.src=u;e.onload=ok;e.onerror=no;document.head.appendChild(e)})}
+async function loadModel(){
+  if(model||loading)return;loading=true;msg('사람·동물 감지 모델 불러오는 중… (처음 한 번, 수십 MB)');
+  try{await loadJS('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
+    await loadJS('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
+    try{await tf.setBackend('webgl')}catch(e){}await tf.ready();
+    model=await cocoSsd.load({base:'lite_mobilenet_v2'});msg('사람·동물 감지 준비 완료');
+  }catch(e){msg('사람·동물 감지 모델을 불러오지 못했어요 (인터넷 연결 확인).');$('cObj').checked=false}
+  loading=false;
+}
+function srcSize(s){return s===video?[video.videoWidth,video.videoHeight]:s===img?[img.naturalWidth,img.naturalHeight]:[s.width,s.height]}
+function iou(a,b){const x1=Math.max(a.x-a.rx,b.x-b.rx),x2=Math.min(a.x+a.rx,b.x+b.rx),y1=Math.max(a.y-a.ry,b.y-b.ry),y2=Math.min(a.y+a.ry,b.y+b.ry);
+  const i=Math.max(0,x2-x1)*Math.max(0,y2-y1);return i/(4*a.rx*a.ry+4*b.rx*b.ry-i)}
+/* strict: a box is shown only after it is seen in SHOW_HITS detections in a row
+   and at least AGREE of its votes name the same class */
+function track(dets){
+  for(const t of tracks)t.seen=false;
+  for(const d of dets){let best=null,bi=0.3;for(const t of tracks){if(t.seen)continue;const v=iou(t,d);if(v>bi){bi=v;best=t}}
+    if(!best){best={id:tid++,hits:0,miss:0,votes:{}};tracks.push(best)}
+    Object.assign(best,{x:d.x,y:d.y,rx:d.rx,ry:d.ry,seen:true});best.hits++;best.miss=0;
+    for(const k in best.votes)best.votes[k]*=0.85;best.votes[d.c]=(best.votes[d.c]||0)+d.s}
+  for(const t of tracks)if(!t.seen){t.miss++;t.hits=Math.max(0,t.hits-1)}
+  tracks=tracks.filter(t=>t.miss<3);
+  objs=[];
+  for(const t of tracks){if(t.hits<SHOW_HITS)continue;
+    const e=Object.entries(t.votes).sort((a,b)=>b[1]-a[1]),tot=e.reduce((a,b)=>a+b[1],0);
+    if(e[0][1]/tot<AGREE)continue;objs.push({x:t.x,y:t.y,rx:t.rx,ry:t.ry,n:e[0][0]==='person'?'사람':'동물'})}
+}
+async function runDet(source,now){
+  if(!$('cObj').checked){objs=[];tracks=[];return}
+  if(!model){loadModel();return}
+  if(busy||now-lastDet<250)return;busy=true;lastDet=now;
+  try{const [w,h]=srcSize(source);const g0=performance.now();const r=await model.detect(source,10,0.4);const gd=performance.now()-g0;perf.gpu+=gd;perf.inf=perf.inf?perf.inf*0.8+gd*0.2:gd;
+    track(r.filter(o=>KO[o.class]&&o.score>=MIN_SCORE).map(o=>({x:(o.bbox[0]+o.bbox[2]/2)/w,y:(o.bbox[1]+o.bbox[3]/2)/h,rx:o.bbox[2]/w/2,ry:o.bbox[3]/h/2,c:o.class==='person'?'person':'animal',s:o.score})));
+  }catch(e){}
+  busy=false;
+}
+function drawObjs(now){
+  if(!objs.length||Math.floor(now/250)%2)return;
+  const vw=view.width,vh=view.height,lw=Math.max(3,vw/120);
+  vx.save();vx.strokeStyle='#ff2a1a';vx.lineWidth=lw;vx.fillStyle='#ff2a1a';vx.font='700 '+Math.round(vw/28)+'px "Noto Sans KR",sans-serif';vx.textAlign='center';
+  for(const o of objs){const cx=o.x*vw,cy=o.y*vh,rx=o.rx*vw*1.1+lw,ry=o.ry*vh*1.08+lw;
+    vx.beginPath();vx.ellipse(cx,cy,rx,ry,0,0,Math.PI*2);vx.stroke();
+    vx.fillText(o.n,cx,Math.max(vw/28,cy-ry-lw))}
+  vx.restore();
+}
+
+/* ---------- speed & heading ---------- */
+const dirs=['북','북동','동','남동','남','남서','서','북서'];
+let prev=null,gpsHead=null,gpsSpd=0;
+function showHead(d){d=(d%360+360)%360;$('hdg').textContent=dirs[Math.round(d/45)%8];$('hdgDeg').textContent=Math.round(d)+'°'}
+function onPos(p){
+  const c=p.coords;let v=c.speed;
+  if((v==null||isNaN(v))&&prev){const dt=(p.timestamp-prev.t)/1000;if(dt>0.5){const R0=6371000,la=c.latitude*DEG,lb=prev.lat*DEG,dl=(c.longitude-prev.lon)*DEG;
+    const dist=R0*Math.acos(Math.min(1,Math.sin(la)*Math.sin(lb)+Math.cos(la)*Math.cos(lb)*Math.cos(dl)));v=dist/dt}}
+  prev={t:p.timestamp,lat:c.latitude,lon:c.longitude};
+  if(v!=null&&!isNaN(v)){gpsSpd=v;$('spd').textContent=Math.round(v*3.6)}
+  if(c.heading!=null&&!isNaN(c.heading)&&gpsSpd>1.5){gpsHead=c.heading;showHead(c.heading)}else gpsHead=null;
+}
+function onOri(e){
+  if(gpsHead!=null)return;
+  let d=null;if(e.webkitCompassHeading!=null)d=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)d=360-e.alpha;
+  if(d==null)return;
+  if(d!=null){d+=(screen.orientation?.angle||0);showHead(d)}
+}
+let navOn=false;
+async function startNav(){
+  if(navOn)return;navOn=true;let ok=0;
+  try{if(navigator.geolocation){navigator.geolocation.watchPosition(p=>{ok=1;onPos(p)},er=>{$('spd').textContent='×';$('hdg').textContent='×';msg('GPS가 차단됨 ('+(er.code===1?'권한 거부':er.code===2?'위치 신호 없음':'시간 초과')+'). Claude 앱 밖 크롬에서 열어야 동작합니다.')},{enableHighAccuracy:true,maximumAge:0,timeout:15000})}}catch(e){}
+  try{if(window.DeviceOrientationEvent?.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+  addEventListener('deviceorientationabsolute',onOri);addEventListener('deviceorientation',onOri);
+  msg('GPS 신호를 기다리는 중… (움직일 때 속도·방향이 표시됩니다)');
+}
+$('bNav').addEventListener('click',()=>{navOn=false;startNav()});
+
+try{if(!['1.6','1.7','1.8','1.9','2.0','2.1','2.2','2.3','2.4','2.5','2.6'].includes(localStorage.getItem('lane.ver'))){localStorage.removeItem('lane.sEv');localStorage.setItem('lane.ver','1.7')}}catch(e){}
+for(const id of['sSens','sEv','sBri','sCon']){const e=$(id);try{const v=localStorage.getItem('lane.'+id);if(v!==null)e.value=v}catch(er){}
+  e.addEventListener('input',()=>{try{localStorage.setItem('lane.'+id,e.value)}catch(er){}})}
+/* analysis band: saved separately for an upright and a sideways picture; the two edges keep a gap */
+const roiKey=()=>H>W?'p':'l';
+function showRoi(){$('rTopV').textContent=Math.round($('rTop').value*100)+'%';$('rBotV').textContent=Math.round($('rBot').value*100)+'%'}
+function loadRoi(){const k=roiKey(),d=ROI_DEF[k];let v=null;try{v=JSON.parse(localStorage.getItem('lane.roi.'+k))}catch(e){}
+  $('rTop').value=v?.[0]??d[0];$('rBot').value=v?.[1]??d[1];showRoi()}
+for(const id of['rTop','rBot'])$(id).addEventListener('input',()=>{let t=+$('rTop').value,b=+$('rBot').value;
+  if(b<t+0.06){if(id==='rTop')$('rBot').value=b=Math.min(1,t+0.06);else $('rTop').value=t=Math.max(0.15,b-0.06)}
+  showRoi();try{localStorage.setItem('lane.roi.'+roiKey(),JSON.stringify([t,b]))}catch(e){}});
+try{const v=localStorage.getItem('lane.cAutoB');if(v!==null)$('cAutoB').checked=v==='1'}catch(e){}
+$('cAutoB').addEventListener('change',()=>{try{localStorage.setItem('lane.cAutoB',$('cAutoB').checked?'1':'0')}catch(e){}});
+try{const v=localStorage.getItem('lane.cAuto');if(v!==null)$('cAuto').checked=v==='1'}catch(e){}
+$('cAuto').addEventListener('change',()=>{try{localStorage.setItem('lane.cAuto',$('cAuto').checked?'1':'0')}catch(e){}});
+$('sBri').disabled=$('sCon').disabled=$('sEv').disabled=$('cAuto').checked;
+try{if(window.self!==window.top)$('warn').hidden=false}catch(e){$('warn').hidden=false}
+sizeFor(640,360);
+vx.fillStyle='#22252a';vx.fillRect(0,0,view.width,view.height);
+vx.fillStyle='#a7abb2';vx.font=(view.width/26|0)+'px "Noto Sans KR",sans-serif';vx.textAlign='center';
+vx.fillText('아래 버튼으로 영상 소스를 고르세요',view.width/2,view.height/2);
+requestAnimationFrame(frame);
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
